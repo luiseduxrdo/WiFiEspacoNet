@@ -18,6 +18,7 @@ export default async function handler(req, res) {
     await sql`ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS ssid_5g VARCHAR(64) DEFAULT ''`;
     await sql`ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS dual_band BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS extra_networks JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS admin_password VARCHAR(128)`;
     const migration = await readFile(new URL('../db/temporary-links.sql', import.meta.url), 'utf8');
     await sql.transaction(migration.split(';').map(s => s.trim()).filter(Boolean).map(s => sql(s)));
 

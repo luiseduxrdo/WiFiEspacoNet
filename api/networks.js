@@ -69,6 +69,7 @@ function mapRow(r) {
     eapPassword:       r.eap_password,
     phase2:            r.phase2,
     anonymousIdentity: r.anonymous_identity,
+    adminPassword:     r.admin_password || '',
     contract:          r.contract,
     extraNetworks:     Array.isArray(r.extra_networks) ? r.extra_networks : [],
     createdAt:         r.created_at,
@@ -88,7 +89,7 @@ export default async function handler(req, res) {
         ? await sql`
             SELECT id, ssid, ssid_5g, dual_band, password, security, hidden,
                    eap_method, identity, eap_password, phase2, anonymous_identity,
-                   contract, extra_networks, created_at
+                   admin_password, contract, extra_networks, created_at
             FROM wifi_networks
             WHERE created_at > ${since}
               AND (
@@ -103,7 +104,7 @@ export default async function handler(req, res) {
         : await sql`
             SELECT id, ssid, ssid_5g, dual_band, password, security, hidden,
                    eap_method, identity, eap_password, phase2, anonymous_identity,
-                   contract, extra_networks, created_at
+                   admin_password, contract, extra_networks, created_at
             FROM wifi_networks
             WHERE created_at > ${since}
             ORDER BY created_at DESC
@@ -122,21 +123,21 @@ export default async function handler(req, res) {
       const {
         ssid, ssid5g, dualBand = true, password, security, hidden,
         eapMethod, identity, eapPassword, phase2, anonymousIdentity,
-        contract,
+        adminPassword, contract,
       } = req.body;
       const { errors, extras } = validatePayload(req.body);
       if (errors.length) return res.status(400).json({ errors });
 
       const [row] = await sql`
         INSERT INTO wifi_networks
-          (ssid, ssid_5g, dual_band, password, security, hidden, eap_method, identity, eap_password, phase2, anonymous_identity, contract, extra_networks)
+          (ssid, ssid_5g, dual_band, password, security, hidden, eap_method, identity, eap_password, phase2, anonymous_identity, admin_password, contract, extra_networks)
         VALUES
           (${ssid.trim()}, ${ssid5g ? ssid5g.trim() : ''}, ${dualBand !== false}, ${password || ''}, ${security}, ${!!hidden},
            ${eapMethod || null}, ${identity || null}, ${eapPassword || null},
-           ${phase2 || null}, ${anonymousIdentity || null}, ${contract || null}, CAST(${JSON.stringify(extras)} AS jsonb))
+           ${phase2 || null}, ${anonymousIdentity || null}, ${adminPassword || null}, ${contract || null}, CAST(${JSON.stringify(extras)} AS jsonb))
         RETURNING id, ssid, ssid_5g, dual_band, password, security, hidden,
                   eap_method, identity, eap_password, phase2, anonymous_identity,
-                  contract, extra_networks, created_at
+                  admin_password, contract, extra_networks, created_at
       `;
 
       return res.status(201).json(mapRow(row));

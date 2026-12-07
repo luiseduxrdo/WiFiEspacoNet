@@ -55,6 +55,7 @@ const state = {
   eapPassword:     '',
   phase2:          '',
   anonymousIdentity: '',
+  adminPassword:   '',
   contract:        '',
   extraNetworks:   [],
 };
@@ -134,6 +135,7 @@ function getRenderableNetworks(s) {
     ssid: String(s.ssid || '').trim(),
     password: getBaseNetworkPassword(s),
     ssid5g: s.dualBand ? null : String(s.ssid5g || '').trim(),
+    adminPassword: String(s.adminPassword || ''),
   }];
 
   if (s.securityType !== 'WPA2-EAP') {
@@ -142,6 +144,7 @@ function getRenderableNetworks(s) {
         ssid: n.ssid.trim(),
         password: s.securityType === 'nopass' ? '' : n.password,
         ssid5g: null,
+        adminPassword: '',
       });
     });
   }
@@ -347,10 +350,19 @@ function drawQRBorder(ctx, x, y, size, s) {
 /* ══════════════════════════════════════════════════════════════════════════
    RENDERIZAÇÃO DO CARD
    ══════════════════════════════════════════════════════════════════════════ */
-function renderCard(ctx, x, y, ssid, password, s, ssid5g) {
-  const isDual   = ssid5g != null;
-  const isOpen   = password === '';
-  const rowCount = (isDual ? 2 : 1) + (isOpen ? 0 : 1);
+/* Linhas (rótulo + valor) do card de uma rede, na ordem em que aparecem. */
+function getCardRows(network) {
+  const rows = network.ssid5g
+    ? [['2.4 GHz', network.ssid], ['5 GHz', network.ssid5g]]
+    : [['Nome', network.ssid]];
+  if (network.password) rows.push(['Senha', network.password]);
+  if (network.adminPassword) rows.push(['Admin', network.adminPassword]);
+  return rows;
+}
+
+function renderCard(ctx, x, y, network, s) {
+  const cardRows = getCardRows(network);
+  const rowCount = cardRows.length;
   const W  = CFG.CARD_W  * s;
   const H  = (CFG.HEADER_H + CFG.ROW_H * rowCount) * s;
   const hH = CFG.HEADER_H * s;
@@ -435,30 +447,26 @@ function renderCard(ctx, x, y, ssid, password, s, ssid5g) {
     ctx.drawImage(imgs.logo, lX, lY, lw2, lh);
   }
 
-  /* ── Rótulos */
+  /* ── Rótulos (reduz a fonte se algum rótulo não couber na coluna) */
+  const labelMaxW = lW - 12 * s;
   ctx.fillStyle    = '#333';
-  ctx.font         = `bold ${13 * CARD_TEXT_SCALE * s}px Arial, sans-serif`;
   ctx.textAlign    = 'center';
   ctx.textBaseline = 'middle';
-  if (isDual) {
-    ctx.fillText('2.4 GHz', x + lW / 2, y + hH + rH * 0.5);
-    ctx.fillText('5 GHz',   x + lW / 2, y + hH + rH * 1.5);
-    if (!isOpen) ctx.fillText('Senha', x + lW / 2, y + hH + rH * 2.5);
-  } else {
-    ctx.fillText('Nome',  x + lW / 2, y + hH + rH / 2);
-    if (!isOpen) ctx.fillText('Senha', x + lW / 2, y + hH + rH + rH / 2);
-  }
+  cardRows.forEach(([label], i) => {
+    let fz = 13 * CARD_TEXT_SCALE * s;
+    ctx.font = `bold ${fz}px Arial, sans-serif`;
+    while (fz > 9 * s && ctx.measureText(label).width > labelMaxW) {
+      fz -= 0.5 * s;
+      ctx.font = `bold ${fz}px Arial, sans-serif`;
+    }
+    ctx.fillText(label, x + lW / 2, y + hH + rH * (i + 0.5));
+  });
 
   /* ── Valores */
   const monoFont = `'Arial Black', 'Arial Bold', Arial, sans-serif`;
-  if (isDual) {
-    drawFittedText(ctx, ssid,   x + lW, y + hH,      W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
-    drawFittedText(ctx, ssid5g, x + lW, y + hH + rH, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
-    if (!isOpen) drawFittedText(ctx, password, x + lW, y + hH + rH*2, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
-  } else {
-    drawFittedText(ctx, ssid, x + lW, y + hH, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
-    if (!isOpen) drawFittedText(ctx, password, x + lW, y + hH + rH, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
-  }
+  cardRows.forEach(([, value], i) => {
+    drawFittedText(ctx, value, x + lW, y + hH + rH * i, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
+  });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -467,10 +475,7 @@ function renderCard(ctx, x, y, ssid, password, s, ssid5g) {
 function getGridMetrics(kind, scale) {
   const networks = getRenderableNetworks(state);
   const hasDualQr = networks.some(n => n.ssid5g);
-  const maxCardH = Math.max(...networks.map(n => {
-    const rows = (n.ssid5g ? 2 : 1) + (n.password === '' ? 0 : 1);
-    return CFG.HEADER_H + CFG.ROW_H * rows;
-  }));
+  const maxCardH = Math.max(...networks.map(n => CFG.HEADER_H + CFG.ROW_H * getCardRows(n).length));
   const qrBlockW = hasDualQr ? (CFG.QR_SIZE * 2 + QR_PAIR_GAP) : CFG.QR_SIZE;
   const labelBlockH = hasDualQr ? QR_LABEL_H + QR_LABEL_GAP : 0;
   const count = Math.max(1, networks.length);
@@ -545,11 +550,11 @@ function renderNetworkComboTile(ctx, network, x, y, s, metrics) {
 
   const cardX = x + (tileW - CFG.CARD_W * s) / 2;
   const cardY = qrBottom + CFG.QR_CARD_GAP * s;
-  renderCard(ctx, cardX, cardY, network.ssid, network.password, s, network.ssid5g || null);
+  renderCard(ctx, cardX, cardY, network, s);
 }
 
 function renderNetworkCardTile(ctx, network, x, y, s) {
-  renderCard(ctx, x + CFG.MARGIN * s, y + CFG.MARGIN * s, network.ssid, network.password, s, network.ssid5g || null);
+  renderCard(ctx, x + CFG.MARGIN * s, y + CFG.MARGIN * s, network, s);
 }
 
 function renderNetworkGrid(kind, scale) {
@@ -838,7 +843,7 @@ function setupForm() {
     el.addEventListener('input', updateCounter);
   });
 
-  const textFields = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'contract'];
+  const textFields = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'adminPassword', 'contract'];
   textFields.forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -911,7 +916,7 @@ function setupForm() {
     Object.assign(state, {
       ssid: '', ssid5g: '', dualBand: true, password: '', securityType: 'WPA', hidden: false,
       eapMethod: 'PEAP', identity: '', eapPassword: '',
-      phase2: '', anonymousIdentity: '', contract: '', extraNetworks: [],
+      phase2: '', anonymousIdentity: '', adminPassword: '', contract: '', extraNetworks: [],
     });
     document.getElementById('wifiForm').reset();
     document.getElementById('password').type = 'text';
@@ -1223,6 +1228,7 @@ function setupForm() {
       eapPassword:       state.eapPassword,
       phase2:            state.phase2,
       anonymousIdentity: state.anonymousIdentity,
+      adminPassword:     state.adminPassword || null,
       contract:          state.contract || null,
       extraNetworks:     normalizeExtraNetworks(state.extraNetworks),
     };
@@ -1528,6 +1534,7 @@ function loadNetworkIntoForm(network, enterEditMode = false) {
   state.eapPassword       = network.eapPassword || '';
   state.phase2            = network.phase2 || '';
   state.anonymousIdentity = network.anonymousIdentity || '';
+  state.adminPassword     = network.adminPassword || '';
   state.contract          = network.contract || '';
   state.extraNetworks     = normalizeExtraNetworks(network.extraNetworks);
 
@@ -1558,6 +1565,7 @@ function loadNetworkIntoForm(network, enterEditMode = false) {
   document.getElementById('eapPassword').value     = state.eapPassword;
   document.getElementById('phase2').value          = state.phase2;
   document.getElementById('anonymousIdentity').value = state.anonymousIdentity;
+  document.getElementById('adminPassword').value   = state.adminPassword;
   document.getElementById('contract').value        = state.contract;
 
   /* Toggle seções de enterprise / password */

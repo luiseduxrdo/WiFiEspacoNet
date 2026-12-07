@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS wifi_networks (
   eap_password       VARCHAR(128),
   phase2             VARCHAR(64),
   anonymous_identity VARCHAR(128),
+  admin_password     VARCHAR(128),
   contract           VARCHAR(128),
   extra_networks     JSONB         NOT NULL DEFAULT '[]'::jsonb,
   created_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW()
@@ -26,6 +27,7 @@ ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS contract VARCHAR(128);
 ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS ssid_5g VARCHAR(64) DEFAULT '';
 ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS dual_band BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS extra_networks JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE wifi_networks ADD COLUMN IF NOT EXISTS admin_password VARCHAR(128);
 
 -- Links de impressão: expiram após 6 horas; limpeza por GitHub Actions.
 CREATE TABLE IF NOT EXISTS wifi_print_links (

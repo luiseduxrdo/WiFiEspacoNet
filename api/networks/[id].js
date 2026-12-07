@@ -69,6 +69,7 @@ function mapRow(r) {
     eapPassword:       r.eap_password,
     phase2:            r.phase2,
     anonymousIdentity: r.anonymous_identity,
+    adminPassword:     r.admin_password || '',
     contract:          r.contract,
     extraNetworks:     Array.isArray(r.extra_networks) ? r.extra_networks : [],
     createdAt:         r.created_at,
@@ -94,7 +95,7 @@ export default async function handler(req, res) {
       const {
         ssid, ssid5g, dualBand = true, password, security, hidden,
         eapMethod, identity, eapPassword, phase2, anonymousIdentity,
-        contract,
+        adminPassword, contract,
       } = req.body;
       const { errors, extras } = validatePayload(req.body);
       if (errors.length) return res.status(400).json({ errors });
@@ -112,12 +113,13 @@ export default async function handler(req, res) {
           eap_password       = ${eapPassword || null},
           phase2             = ${phase2 || null},
           anonymous_identity = ${anonymousIdentity || null},
+          admin_password     = ${adminPassword || null},
           contract           = ${contract || null},
           extra_networks     = CAST(${JSON.stringify(extras)} AS jsonb)
         WHERE id = ${id}
         RETURNING id, ssid, ssid_5g, dual_band, password, security, hidden,
                   eap_method, identity, eap_password, phase2, anonymous_identity,
-                  contract, extra_networks, created_at
+                  admin_password, contract, extra_networks, created_at
       `;
 
       if (!row) return res.status(404).json({ error: 'Registro nao encontrado.' });

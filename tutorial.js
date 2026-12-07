@@ -40,6 +40,11 @@
       target: '#extraNetworksSection',
     },
     {
+      title: 'Senha admin do roteador (opcional)',
+      desc:  'Se preenchida, aparece no card da rede principal na linha "Admin", logo abaixo da senha do Wi-Fi. Não entra no QR code nem nos cards das redes adicionais.',
+      target: '#adminPassword',
+    },
+    {
       title: 'Contrato (opcional)',
       desc:  'Vincule o QR a um número de contrato ou cliente. Este campo é opcional, mas facilita encontrar a rede no histórico depois.',
       target: '#contract',
