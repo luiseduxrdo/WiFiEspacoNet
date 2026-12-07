@@ -22,33 +22,33 @@ function validatePayload(body) {
   const networkCount = 1 + extras.length;
 
   if (!ssid || !ssid.trim())
-    errors.push('SSID e obrigatorio.');
+    errors.push('SSID é obrigatório.');
   if (!['WPA', 'WEP', 'nopass', 'WPA2-EAP'].includes(security))
-    errors.push('Tipo de seguranca invalido.');
+    errors.push('Tipo de segurança inválido.');
   if (dualBand === false && (!ssid5g || !ssid5g.trim()))
-    errors.push('SSID 5 GHz e obrigatorio.');
+    errors.push('SSID 5 GHz é obrigatório.');
   if (security !== 'nopass' && security !== 'WPA2-EAP' && !password)
-    errors.push('Senha e obrigatoria.');
+    errors.push('Senha é obrigatória.');
   else if (security !== 'nopass' && security !== 'WPA2-EAP' && password.length < 8)
-    errors.push('Senha deve ter no minimo 8 caracteres.');
+    errors.push('A senha precisa ter pelo menos 8 caracteres.');
   if (security === 'WPA2-EAP') {
     if (!identity || !identity.trim())
-      errors.push('Identity e obrigatorio para Enterprise.');
+      errors.push('Identity é obrigatório para Enterprise.');
     if (!eapPassword)
-      errors.push('Password Enterprise e obrigatorio.');
+      errors.push('Password Enterprise é obrigatório.');
     if (extras.length)
-      errors.push('Redes adicionais nao estao disponiveis para WPA2-EAP.');
+      errors.push('Redes adicionais não estão disponíveis para WPA2-EAP.');
   }
   if (networkCount > MAX_NETWORKS_PER_RECORD)
     errors.push(`Limite de ${MAX_NETWORKS_PER_RECORD} redes por cadastro.`);
   if (security !== 'WPA2-EAP') {
     extras.forEach((network, index) => {
       if (!network.ssid)
-        errors.push(`SSID da rede adicional ${index + 1} e obrigatorio.`);
+        errors.push(`SSID da rede adicional ${index + 1} é obrigatório.`);
       if (security !== 'nopass' && !network.password)
-        errors.push(`Senha da rede adicional ${index + 1} e obrigatoria.`);
+        errors.push(`Senha da rede adicional ${index + 1} é obrigatória.`);
       else if (security !== 'nopass' && network.password.length < 8)
-        errors.push(`Senha da rede adicional ${index + 1} deve ter no minimo 8 caracteres.`);
+        errors.push(`Senha da rede adicional ${index + 1} precisa ter pelo menos 8 caracteres.`);
     });
   }
 
@@ -122,7 +122,7 @@ export default async function handler(req, res) {
                   admin_password, contract, extra_networks, created_at
       `;
 
-      if (!row) return res.status(404).json({ error: 'Registro nao encontrado.' });
+      if (!row) return res.status(404).json({ error: 'Registro não encontrado.' });
 
       return res.status(200).json(mapRow(row));
     } catch (err) {
@@ -131,5 +131,5 @@ export default async function handler(req, res) {
     }
   }
 
-  return res.status(405).json({ error: 'Metodo nao permitido.' });
+  return res.status(405).json({ error: 'Método não permitido.' });
 }

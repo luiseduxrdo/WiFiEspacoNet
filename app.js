@@ -21,11 +21,10 @@ const CFG = {
   /* Combo (QR + card) */
   MARGIN:    34,          // margem externa do combo
   QR_CARD_GAP: 22,        // espaço entre QR e card
-
-  /* Exportação */
-  SCALE_NORMAL: 3,
-  SCALE_HIGH:   4,
 };
+
+/* Exportação: sempre na qualidade máxima. */
+const EXPORT_SCALE = 4;
 
 /* Escala de fonte do texto do card (rótulos e valores). */
 const CARD_TEXT_SCALE = 2;
@@ -34,47 +33,73 @@ const QR_PAIR_GAP = 28;
 const QR_LABEL_H = 22;
 const QR_LABEL_GAP = 8;
 
+/* Fonte dos valores de senha no cartão: diferencia I, l, 1, O e 0. */
+const CARD_SECRET_FONT = "'JetBrains Mono', Consolas, 'DejaVu Sans Mono', monospace";
+const CARD_NAME_FONT = "'Arial Black', 'Arial Bold', Arial, sans-serif";
+
 /* Derivados */
-CFG.ROW_H      = (CFG.CARD_H - CFG.HEADER_H) / 2;        // altura de cada linha da tabela (2 linhas)
-CFG.CARD_H_3ROW = CFG.HEADER_H + CFG.ROW_H * 3;          // altura do card com 3 linhas (dual band off)
-CFG.COMBO_W = Math.max(CFG.QR_SIZE, CFG.CARD_W) + CFG.MARGIN * 2;
-CFG.COMBO_H = CFG.MARGIN + CFG.QR_SIZE + CFG.QR_CARD_GAP + CFG.CARD_H + CFG.MARGIN;
+CFG.ROW_H = (CFG.CARD_H - CFG.HEADER_H) / 2;   // altura de cada linha da tabela
 
 /* ══════════════════════════════════════════════════════════════════════════
    ESTADO DO FORMULÁRIO
    ══════════════════════════════════════════════════════════════════════════ */
-const state = {
-  ssid:            '',
-  ssid5g:          '',
-  dualBand:        true,
-  password:        '',
-  securityType:    'WPA',
-  hidden:          false,
-  eapMethod:       'PEAP',
-  identity:        '',
-  eapPassword:     '',
-  phase2:          '',
+const DEFAULT_STATE = Object.freeze({
+  ssid:              '',
+  ssid5g:            '',
+  dualBand:          true,
+  password:          '',
+  securityType:      'WPA',
+  hidden:            false,
+  eapMethod:         'PEAP',
+  identity:          '',
+  eapPassword:       '',
+  phase2:            '',
   anonymousIdentity: '',
-  adminPassword:   '',
-  contract:        '',
-  extraNetworks:   [],
-};
+  adminPassword:     '',
+  contract:          '',
+  extraNetworks:     [],
+});
 
-/* ID do registro sendo editado (null = criando novo) */
-let editingId = null;
+const state = { ...DEFAULT_STATE, extraNetworks: [] };
+
+function cloneState(s = state) {
+  return JSON.parse(JSON.stringify(s));
+}
 
 /* ══════════════════════════════════════════════════════════════════════════
-   CARREGAMENTO DE IMAGENS
+   CARREGAMENTO DE IMAGENS E FONTES
    ══════════════════════════════════════════════════════════════════════════ */
 const imgs = { logo: null, wifi: null };
 
 function loadImg(key, src) {
   return new Promise(resolve => {
     const img = new Image();
-    img.onload  = () => { imgs[key] = img; resolve(); };
-    img.onerror = () => resolve();       // falha silenciosa — card ainda renderiza
+    img.onload  = () => { imgs[key] = img; schedulePreview(true); resolve(); };
+    img.onerror = () => resolve();       // falha silenciosa: o card ainda renderiza
     img.src = src;
   });
+}
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+let assetsReady = Promise.resolve();
+
+function loadAssets() {
+  const imagesReady = Promise.all([
+    loadImg('logo', 'assets/logo_espaconet.png'),
+    loadImg('wifi', 'assets/wifi.png'),
+  ]);
+
+  let fontsReady = Promise.resolve();
+  if (document.fonts && typeof document.fonts.load === 'function') {
+    fontsReady = Promise.race([
+      document.fonts.load(`800 32px 'JetBrains Mono'`, 'Il1O0 abcABC123').catch(() => {}),
+      wait(2500),
+    ]).then(() => schedulePreview(true));
+    document.fonts.addEventListener?.('loadingdone', () => schedulePreview(true));
+  }
+
+  assetsReady = Promise.all([imagesReady, fontsReady]);
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -126,10 +151,6 @@ function getBaseNetworkPassword(s) {
   return s.securityType === 'nopass' ? '' : s.password;
 }
 
-function getNetworkSlotsUsed(s) {
-  return 1 + normalizeExtraNetworks(s.extraNetworks).length;
-}
-
 function getRenderableNetworks(s) {
   const networks = [{
     ssid: String(s.ssid || '').trim(),
@@ -171,38 +192,52 @@ function getNetworkQrEntries(network) {
 /* ══════════════════════════════════════════════════════════════════════════
    VALIDAÇÃO
    ══════════════════════════════════════════════════════════════════════════ */
+function plural(n, one, many) {
+  return n === 1 ? one : many;
+}
+
+function passwordError(pw) {
+  if (!pw) return 'Informe a senha.';
+  if (pw.length < 8) {
+    const missing = 8 - pw.length;
+    return `A senha precisa de mais ${missing} ${plural(missing, 'caractere', 'caracteres')} (mínimo 8).`;
+  }
+  return '';
+}
+
+function needsWifiPassword(s) {
+  return s.securityType === 'WPA' || s.securityType === 'WEP';
+}
+
+/** Retorna { idDoCampo: mensagem } para cada campo inválido. */
 function validate(s) {
   const err = {};
-  const extras = normalizeExtraNetworks(s.extraNetworks);
-  if (!s.ssid.trim())                                    err.ssid     = 'SSID é obrigatório.';
-  if (!s.dualBand && !s.ssid5g.trim())                   err.ssid5g   = 'SSID 5 GHz é obrigatório.';
-  if (s.securityType !== 'nopass' && s.securityType !== 'WPA2-EAP' && !s.password)
-                                                          err.password = 'Senha é obrigatória.';
-  else if (s.securityType !== 'nopass' && s.securityType !== 'WPA2-EAP' && s.password.length < 8)
-                                                          err.password = 'Senha deve ter no mínimo 8 caracteres.';
+  if (!s.ssid.trim()) err.ssid = 'Informe o nome da rede.';
+  if (!s.dualBand && !s.ssid5g.trim()) err.ssid5g = 'Informe o nome da rede 5 GHz.';
+  if (needsWifiPassword(s)) {
+    const msg = passwordError(s.password);
+    if (msg) err.password = msg;
+  }
   if (s.securityType === 'WPA2-EAP') {
-    if (!s.identity.trim())                              err.identity    = 'Identity é obrigatório.';
-    if (!s.eapPassword)                                  err.eapPassword = 'Password é obrigatório.';
-  }
-  if (s.securityType === 'WPA2-EAP' && extras.length) {
-    err.extraNetworks = 'Redes adicionais nao estao disponiveis para WPA2-EAP.';
-  }
-  if (getNetworkSlotsUsed(s) > MAX_NETWORKS_PER_RECORD) {
-    err.extraNetworks = `Limite de ${MAX_NETWORKS_PER_RECORD} redes por cadastro.`;
-  }
-  if (s.securityType !== 'WPA2-EAP') {
-    extras.forEach((network, index) => {
-      if (!network.ssid.trim()) {
-        err[`extraNetworkSsid${index}`] = 'SSID e obrigatorio.';
-      }
-      if (s.securityType !== 'nopass' && !network.password) {
-        err[`extraNetworkPassword${index}`] = 'Senha e obrigatoria.';
-      } else if (s.securityType !== 'nopass' && network.password.length < 8) {
-        err[`extraNetworkPassword${index}`] = 'Senha deve ter no minimo 8 caracteres.';
+    if (!s.identity.trim()) err.identity = 'Informe o Identity (usuário).';
+    if (!s.eapPassword) err.eapPassword = 'Informe o Password Enterprise.';
+  } else {
+    normalizeExtraNetworks(s.extraNetworks).forEach((network, index) => {
+      if (!network.ssid.trim()) err[`extraNetworkSsid${index}`] = 'Informe o nome da rede.';
+      if (s.securityType !== 'nopass') {
+        const msg = passwordError(network.password);
+        if (msg) err[`extraNetworkPassword${index}`] = msg;
       }
     });
   }
   return err;
+}
+
+/** Mensagem com contexto para a lista da prévia. */
+function errorSummary(field, msg) {
+  const match = /^extraNetwork(?:Ssid|Password)(\d+)$/.exec(field);
+  if (!match) return msg;
+  return `Rede adicional ${Number(match[1]) + 1}: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`;
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -213,12 +248,13 @@ function validate(s) {
  * Desenha `text` dentro de uma caixa, ajustando o tamanho de fonte
  * de maxPx até minPx. Se ainda não couber, quebra em 2 linhas ou trunca.
  */
-function drawFittedText(ctx, text, boxX, boxY, boxW, boxH, maxPx, minPx, font) {
+function drawFittedText(ctx, text, boxX, boxY, boxW, boxH, maxPx, minPx, font, weight = '') {
   if (!text) return;
 
   const PAD  = Math.round(boxW * 0.025) + 5;  // padding lateral interno
   const availW = boxW - PAD * 2;
   const midY   = boxY + boxH / 2;
+  const setFont = size => { ctx.font = `${weight} ${size}px ${font}`.trim(); };
 
   ctx.textBaseline = 'middle';
   ctx.textAlign    = 'left';
@@ -226,10 +262,10 @@ function drawFittedText(ctx, text, boxX, boxY, boxW, boxH, maxPx, minPx, font) {
 
   /* 1. Tenta caber em 1 linha reduzindo a fonte */
   let fz = maxPx;
-  ctx.font = `${fz}px ${font}`;
+  setFont(fz);
   while (fz > minPx && ctx.measureText(text).width > availW) {
     fz -= 0.5;
-    ctx.font = `${fz}px ${font}`;
+    setFont(fz);
   }
 
   if (ctx.measureText(text).width <= availW) {
@@ -238,7 +274,7 @@ function drawFittedText(ctx, text, boxX, boxY, boxW, boxH, maxPx, minPx, font) {
   }
 
   /* 2. Na fonte mínima, tenta 2 linhas */
-  ctx.font = `${minPx}px ${font}`;
+  setFont(minPx);
   const lineH = minPx * 1.35;
 
   // Encontra ponto de divisão: máx chars que cabem na 1ª linha
@@ -252,17 +288,15 @@ function drawFittedText(ctx, text, boxX, boxY, boxW, boxH, maxPx, minPx, font) {
   const line2 = text.substring(splitAt);
 
   if (ctx.measureText(line2).width <= availW) {
-    // Ambas as linhas cabem
     ctx.fillText(line1, boxX + PAD, midY - lineH / 2);
     ctx.fillText(line2, boxX + PAD, midY + lineH / 2);
   } else {
-    // Trunca linha 2 com ellipsis
     let t2 = line2;
-    while (t2.length > 0 && ctx.measureText(t2 + '\u2026').width > availW) {
+    while (t2.length > 0 && ctx.measureText(t2 + '…').width > availW) {
       t2 = t2.slice(0, -1);
     }
     ctx.fillText(line1, boxX + PAD, midY - lineH / 2);
-    ctx.fillText(t2 + '\u2026', boxX + PAD, midY + lineH / 2);
+    ctx.fillText(t2 + '…', boxX + PAD, midY + lineH / 2);
   }
 }
 
@@ -301,20 +335,14 @@ function makeQRCanvas(payload, size) {
     c.height  = size;
     const ctx = c.getContext('2d');
 
-    /* Fundo branco (inclui quiet zone) */
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, size, size);
 
-    /* Módulos escuros */
     ctx.fillStyle = '#000000';
     for (let row = 0; row < mods; row++) {
       for (let col = 0; col < mods; col++) {
         if (qr.isDark(row, col)) {
-          ctx.fillRect(
-            quietPx + col * modPx,
-            quietPx + row * modPx,
-            modPx, modPx
-          );
+          ctx.fillRect(quietPx + col * modPx, quietPx + row * modPx, modPx, modPx);
         }
       }
     }
@@ -360,6 +388,8 @@ function getCardRows(network) {
   return rows;
 }
 
+const SECRET_ROWS = new Set(['Senha', 'Admin']);
+
 function renderCard(ctx, x, y, network, s) {
   const cardRows = getCardRows(network);
   const rowCount = cardRows.length;
@@ -396,7 +426,6 @@ function renderCard(ctx, x, y, network, s) {
   ctx.fillStyle = '#f7f7f7';
   ctx.fillRect(x, y, W, hH);
 
-  /* Linha divisória cabeçalho / tabela */
   ctx.strokeStyle = '#1a1a1a';
   ctx.lineWidth   = lw;
   ctx.beginPath();
@@ -408,7 +437,6 @@ function renderCard(ctx, x, y, network, s) {
   ctx.fillStyle = '#efefef';
   ctx.fillRect(x, y + hH, lW, H - hH);
 
-  /* Linha vertical rótulo | valor */
   ctx.strokeStyle = '#1a1a1a';
   ctx.lineWidth   = lw;
   ctx.beginPath();
@@ -416,7 +444,6 @@ function renderCard(ctx, x, y, network, s) {
   ctx.lineTo(x + lW, y + H);
   ctx.stroke();
 
-  /* Linhas separadoras entre linhas da tabela */
   for (let i = 1; i < rowCount; i++) {
     ctx.beginPath();
     ctx.moveTo(x,     y + hH + rH * i);
@@ -429,7 +456,7 @@ function renderCard(ctx, x, y, network, s) {
   /* ── Ícone WiFi (esquerda do cabeçalho) */
   if (imgs.wifi) {
     const iH  = 54 * s;
-    const iW  = iH * 1.38; // leve ganho extra de largura
+    const iW  = iH * 1.38;
     const iX  = x + 14 * s;
     const iY  = y + (hH - iH) / 2;
     ctx.drawImage(imgs.wifi, iX, iY, iW, iH);
@@ -462,18 +489,22 @@ function renderCard(ctx, x, y, network, s) {
     ctx.fillText(label, x + lW / 2, y + hH + rH * (i + 0.5));
   });
 
-  /* ── Valores */
-  const monoFont = `'Arial Black', 'Arial Bold', Arial, sans-serif`;
-  cardRows.forEach(([, value], i) => {
-    drawFittedText(ctx, value, x + lW, y + hH + rH * i, W - lW, rH, 14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s, monoFont);
+  /* ── Valores (senhas em fonte que diferencia I, l, 1, O e 0) */
+  cardRows.forEach(([label, value], i) => {
+    const secret = SECRET_ROWS.has(label);
+    drawFittedText(
+      ctx, value, x + lW, y + hH + rH * i, W - lW, rH,
+      14 * CARD_TEXT_SCALE * s, 8.5 * CARD_TEXT_SCALE * s,
+      secret ? CARD_SECRET_FONT : CARD_NAME_FONT,
+      secret ? '800' : ''
+    );
   });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
    RENDERIZAÇÃO DO COMBO (QR + card)
    ══════════════════════════════════════════════════════════════════════════ */
-function getGridMetrics(kind, scale) {
-  const networks = getRenderableNetworks(state);
+function getGridMetrics(kind, scale, networks = getRenderableNetworks(state)) {
   const hasDualQr = networks.some(n => n.ssid5g);
   const maxCardH = Math.max(...networks.map(n => CFG.HEADER_H + CFG.ROW_H * getCardRows(n).length));
   const qrBlockW = hasDualQr ? (CFG.QR_SIZE * 2 + QR_PAIR_GAP) : CFG.QR_SIZE;
@@ -545,9 +576,7 @@ function renderNetworkQrBlock(ctx, network, x, y, tileW, s, includeLabels) {
 
 function renderNetworkComboTile(ctx, network, x, y, s, metrics) {
   const tileW = metrics.tileW;
-  const includeLabels = metrics.hasDualQr;
-  const qrBottom = renderNetworkQrBlock(ctx, network, x, y, tileW, s, includeLabels);
-
+  const qrBottom = renderNetworkQrBlock(ctx, network, x, y, tileW, s, metrics.hasDualQr);
   const cardX = x + (tileW - CFG.CARD_W * s) / 2;
   const cardY = qrBottom + CFG.QR_CARD_GAP * s;
   renderCard(ctx, cardX, cardY, network, s);
@@ -557,10 +586,9 @@ function renderNetworkCardTile(ctx, network, x, y, s) {
   renderCard(ctx, x + CFG.MARGIN * s, y + CFG.MARGIN * s, network, s);
 }
 
-function renderNetworkGrid(kind, scale) {
+function renderNetworkGrid(kind, scale, networks = getRenderableNetworks(state)) {
   const s = scale;
-  const networks = getRenderableNetworks(state);
-  const metrics = getGridMetrics(kind, s);
+  const metrics = getGridMetrics(kind, s, networks);
   const c = document.createElement('canvas');
   c.width = metrics.width;
   c.height = metrics.height;
@@ -583,17 +611,15 @@ function renderNetworkGrid(kind, scale) {
   return c;
 }
 
-function renderComboTiles(scale) {
+function renderComboTiles(scale, networks = getRenderableNetworks(state)) {
   const s = scale;
-  const networks = getRenderableNetworks(state);
-  const metrics = getGridMetrics('combo', s);
+  const metrics = getGridMetrics('combo', s, networks);
 
   return networks.map(network => {
     const c = document.createElement('canvas');
     c.width = metrics.tileW;
     c.height = metrics.tileH;
     const ctx = c.getContext('2d');
-
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, c.width, c.height);
     renderNetworkComboTile(ctx, network, 0, 0, s, metrics);
@@ -601,153 +627,42 @@ function renderComboTiles(scale) {
   });
 }
 
-function renderCombo(scale) {
-  return renderNetworkGrid('combo', scale);
+function renderCombo(scale, networks) {
+  return renderNetworkGrid('combo', scale, networks);
+}
+
+function renderCardOnly(scale, networks) {
+  return renderNetworkGrid('card', scale, networks);
+}
+
+function renderQROnly(scale, networks) {
+  return renderNetworkGrid('qr', scale, networks);
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   RENDERIZAÇÃO SOMENTE CARD
+   UTILITÁRIOS DE INTERFACE
    ══════════════════════════════════════════════════════════════════════════ */
-function renderCardOnly(scale) {
-  return renderNetworkGrid('card', scale);
-}
+const $ = id => document.getElementById(id);
 
-/* ══════════════════════════════════════════════════════════════════════════
-   RENDERIZAÇÃO SOMENTE QR
-   ══════════════════════════════════════════════════════════════════════════ */
-function renderQROnly(scale) {
-  return renderNetworkGrid('qr', scale);
-}
+const SECURITY_LABELS = { WPA: 'WPA', WEP: 'WEP', nopass: 'Aberta', 'WPA2-EAP': 'Enterprise' };
+const PREVIEW_DEBOUNCE_MS = 180;
+const UNDO_MS = 6000;
+const PRINT_OPTIONS_KEY = 'wifi-qr-print-options';
+const TEMP_LINK_MAX_BYTES = 3 * 1024 * 1024;
+const TEMP_LINK_MAX_SIDE = 6000;
 
-/* ══════════════════════════════════════════════════════════════════════════
-   ATUALIZAÇÃO DO PREVIEW
-   ══════════════════════════════════════════════════════════════════════════ */
-function updatePreview() {
-  const errors  = validate(state);
-  const isValid = Object.keys(errors).length === 0 && state.ssid.trim() !== '';
+const ICONS = {
+  spinner: '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
+  save: '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
+  check: '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+  trash: '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+  more: '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  history: '<svg class="empty-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  offline: '<svg class="empty-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+  search: '<svg class="empty-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
+};
 
-  const previewEl  = document.getElementById('previewCanvas');
-  const msgEl      = document.getElementById('validationMessage');
-  const downloadBtns = document.querySelectorAll('.download-btn');
-
-  if (isValid) {
-    msgEl.classList.add('hidden');
-    previewEl.style.display = 'block';
-    downloadBtns.forEach(b => { b.disabled = false; });
-
-    try {
-      const combo = renderCombo(1);
-      previewEl.width  = combo.width;
-      previewEl.height = combo.height;
-      previewEl.getContext('2d').drawImage(combo, 0, 0);
-    } catch (e) {
-      console.error('Preview render failed:', e);
-    }
-  } else {
-    previewEl.style.display = 'none';
-    msgEl.classList.remove('hidden');
-    downloadBtns.forEach(b => { b.disabled = true; });
-
-    /* Mensagem específica */
-    if (!state.ssid.trim()) {
-      msgEl.textContent = 'Preencha o SSID para gerar o preview.';
-    } else {
-      const msgs = Object.values(errors);
-      msgEl.textContent = msgs.join(' ');
-    }
-  }
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   HELPER: DOWNLOAD DE CANVAS
-   ══════════════════════════════════════════════════════════════════════════ */
-function downloadCanvas(canvas, filename) {
-  const a = document.createElement('a');
-  a.download = filename;
-  a.href = canvas.toDataURL('image/png');
-  a.click();
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   TOAST DE CONFIRMAÇÃO
-   ══════════════════════════════════════════════════════════════════════════ */
-function showToast(msg) {
-  const toast = document.getElementById('toast');
-  if (!toast) return;
-  toast.textContent = msg;
-  toast.classList.add('show');
-  clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => toast.classList.remove('show'), 3000);
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   HELPER: BOTÃO COM LOADING STATE
-   ══════════════════════════════════════════════════════════════════════════ */
-const SPINNER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
-
-async function withButtonLoading(btn, label, asyncFn) {
-  const original = btn.innerHTML;
-  btn.disabled = true;
-  btn.classList.add('btn-loading');
-  btn.innerHTML = `${SPINNER_SVG} ${label}`;
-  /* Permite que a UI atualize antes do trabalho pesado */
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  try {
-    await asyncFn();
-  } finally {
-    btn.disabled = false;
-    btn.classList.remove('btn-loading');
-    btn.innerHTML = original;
-  }
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   EXIBIÇÃO DE ERROS NO FORMULÁRIO
-   ══════════════════════════════════════════════════════════════════════════ */
-function showErrors(errors) {
-  document.querySelectorAll('.error-msg').forEach(el => { el.textContent = ''; });
-  Object.entries(errors).forEach(([field, msg]) => {
-    const el = document.getElementById(`${field}-error`);
-    if (el) el.textContent = msg;
-  });
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   ESCALA DE EXPORTAÇÃO CONFORME QUALIDADE SELECIONADA
-   ══════════════════════════════════════════════════════════════════════════ */
-function exportScale() {
-  const q = document.querySelector('input[name="quality"]:checked');
-  return (q && q.value === 'high') ? CFG.SCALE_HIGH : CFG.SCALE_NORMAL;
-}
-
-function getCardPasswordValue(s) {
-  return s.securityType === 'nopass' ? '' : s.password;
-}
-
-function syncPasswordToggleState() {
-  const btn = document.getElementById('togglePassword');
-  const pw  = document.getElementById('password');
-  if (!btn || !pw) return;
-
-  const isOpen = pw.type === 'text';
-  const label  = isOpen ? 'Ocultar senha' : 'Mostrar senha';
-
-  btn.classList.toggle('is-open', isOpen);
-  btn.setAttribute('aria-pressed', String(isOpen));
-  btn.setAttribute('aria-label', label);
-  btn.title = label;
-}
-
-function updateSsidCounter(id) {
-  const el = document.getElementById(id);
-  const counter = document.getElementById(`${id}-counter`);
-  if (!el || !counter) return;
-  const len = el.value.length;
-  counter.textContent = `${len}/32`;
-  counter.classList.toggle('at-limit', len >= 32);
-}
-
-function escapeAttr(str) {
+function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, ch => ({
     '&': '&amp;',
     '<': '&lt;',
@@ -757,567 +672,1565 @@ function escapeAttr(str) {
   })[ch]);
 }
 
-function renderExtraNetworksForm() {
-  const list = document.getElementById('extraNetworksList');
-  const addBtn = document.getElementById('addExtraNetworkBtn');
-  const hint = document.getElementById('extraNetworksHint');
-  const section = document.getElementById('extraNetworksSection');
-  if (!list || !addBtn || !hint || !section) return;
+/** Nome de arquivo seguro a partir do SSID. */
+function fileSlug(text) {
+  const slug = String(text || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 40);
+  return slug || 'rede';
+}
+
+const mqMobile = window.matchMedia('(max-width: 600px)');
+const mqDrawer = window.matchMedia('(min-width: 601px) and (max-width: 1279px)');
+const isMobile = () => mqMobile.matches;
+const isDrawerMode = () => mqDrawer.matches;
+
+/* ── Toast ─────────────────────────────────────────────────────────────── */
+let toastTimer = null;
+let toastAction = null;
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastAction = null;
+  $('toast').classList.remove('show');
+}
+
+/**
+ * Mostra um aviso no rodapé.
+ * options.action = { label, onClick } adiciona um botão (ex.: Desfazer).
+ * options.persistent mantém o aviso até o usuário fechar.
+ */
+function showToast(message, { type = 'info', action = null, duration = 3500, persistent = false } = {}) {
+  const toast = $('toast');
+  const actionBtn = $('toastAction');
+  const closeBtn = $('toastClose');
+
+  clearTimeout(toastTimer);
+  $('toastText').textContent = message;
+  toast.classList.toggle('toast-error', type === 'error');
+  toast.classList.toggle('toast-success', type === 'success');
+  toastAction = action;
+  actionBtn.hidden = !action;
+  actionBtn.textContent = action ? action.label : '';
+  closeBtn.hidden = !(persistent || action);
+  toast.classList.add('show');
+
+  if (!persistent) toastTimer = setTimeout(hideToast, duration);
+}
+
+/* ── Botão com estado de carregamento ──────────────────────────────────── */
+async function withButtonLoading(btn, label, asyncFn) {
+  const original = btn.innerHTML;
+  const width = btn.offsetWidth;
+  btn.disabled = true;
+  btn.classList.add('btn-loading');
+  btn.style.minWidth = width ? `${width}px` : '';
+  btn.innerHTML = `${ICONS.spinner} ${escapeHtml(label)}`;
+  /* Deixa a interface atualizar antes do trabalho pesado */
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  try {
+    return await asyncFn();
+  } finally {
+    btn.classList.remove('btn-loading');
+    btn.style.minWidth = '';
+    btn.innerHTML = original;
+    btn.disabled = !isOutputReady() && btn.classList.contains('output-btn');
+    if (!btn.classList.contains('output-btn')) btn.disabled = false;
+  }
+}
+
+/* ── Diálogo de escolha ────────────────────────────────────────────────── */
+/**
+ * Abre um diálogo modal com botões. Resolve com o `value` do botão
+ * escolhido, ou null se o usuário fechar (Esc).
+ */
+function askChoice({ title, text, actions }) {
+  const dialog = $('confirmDialog');
+  if (dialog.open) dialog.close();
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  const wrap = $('confirmActions');
+  wrap.innerHTML = '';
+  const returnFocus = document.activeElement;
+
+  return new Promise(resolve => {
+    let result = null;
+    let focusBtn = null;
+    actions.forEach(action => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `dialog-btn${action.variant ? ` dialog-btn-${action.variant}` : ''}`;
+      b.textContent = action.label;
+      b.addEventListener('click', () => { result = action.value; dialog.close(); });
+      wrap.appendChild(b);
+      if (action.autofocus) focusBtn = b;
+    });
+    dialog.addEventListener('close', () => {
+      resolve(result);
+      if (returnFocus && document.contains(returnFocus) && result === null) returnFocus.focus();
+    }, { once: true });
+    dialog.showModal();
+    (focusBtn || wrap.querySelector('button')).focus();
+  });
+}
+
+/* ── Menus (Imagem ▾ e ⋯ do histórico) ─────────────────────────────────── */
+let activeMenu = null;
+
+function menuItems(menu) {
+  return [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+}
+
+function closeMenu({ focusButton = false } = {}) {
+  if (!activeMenu) return;
+  const { button, menu } = activeMenu;
+  menu.hidden = true;
+  button.setAttribute('aria-expanded', 'false');
+  activeMenu = null;
+  if (focusButton) button.focus();
+}
+
+function openMenu(button, menu, focusLast = false) {
+  closeMenu();
+  menu.hidden = false;
+  button.setAttribute('aria-expanded', 'true');
+  activeMenu = { button, menu };
+  const items = menuItems(menu);
+  const target = focusLast ? items[items.length - 1] : items[0];
+  if (target) target.focus();
+}
+
+function bindMenu(button, menu, onSelect) {
+  button.addEventListener('click', () => {
+    if (activeMenu && activeMenu.menu === menu) closeMenu();
+    else openMenu(button, menu);
+  });
+  button.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openMenu(button, menu, e.key === 'ArrowUp');
+    }
+  });
+  menu.addEventListener('keydown', e => {
+    const items = menuItems(menu);
+    const index = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(index + 1) % items.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(index - 1 + items.length) % items.length].focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); items[0].focus(); }
+    else if (e.key === 'End') { e.preventDefault(); items[items.length - 1].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu({ focusButton: true }); }
+    else if (e.key === 'Tab') { closeMenu(); }
+  });
+  menu.addEventListener('click', e => {
+    const item = e.target.closest('[role="menuitem"]');
+    if (!item) return;
+    onSelect(item);
+  });
+}
+
+document.addEventListener('pointerdown', e => {
+  if (!activeMenu) return;
+  if (activeMenu.menu.contains(e.target) || activeMenu.button.contains(e.target)) return;
+  closeMenu();
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+   VÍNCULO ENTRE FORMULÁRIO E HISTÓRICO
+   ══════════════════════════════════════════════════════════════════════════ */
+/*
+ * mode:
+ *   null    → formulário solto (salvar cria um registro novo)
+ *   'saved' → formulário mostra um registro salvo (salvar atualiza)
+ *   'edit'  → o usuário pediu Editar; "Sair sem salvar" volta ao que havia antes
+ */
+const session = {
+  linkedId: null,
+  mode: null,
+  baseline: null,
+  record: null,
+  beforeEdit: null,
+};
+
+let saving = false;
+const touched = new Set();
+
+/** Dados enviados ao servidor (também servem de "impressão digital" do formulário). */
+function buildSavePayload(s = state) {
+  const isEnterprise = s.securityType === 'WPA2-EAP';
+  const isOpen = s.securityType === 'nopass';
+  return {
+    ssid:              s.ssid,
+    ssid5g:            s.dualBand ? '' : s.ssid5g,
+    dualBand:          s.dualBand,
+    password:          isOpen || isEnterprise ? '' : s.password,
+    security:          s.securityType,
+    hidden:            s.hidden,
+    eapMethod:         isEnterprise ? s.eapMethod : null,
+    identity:          isEnterprise ? s.identity : '',
+    eapPassword:       isEnterprise ? s.eapPassword : '',
+    phase2:            isEnterprise ? s.phase2 : '',
+    anonymousIdentity: isEnterprise ? s.anonymousIdentity : '',
+    adminPassword:     s.adminPassword || null,
+    contract:          s.contract || null,
+    extraNetworks:     isEnterprise ? [] : normalizeExtraNetworks(s.extraNetworks)
+      .map(n => ({ ssid: n.ssid, password: isOpen ? '' : n.password })),
+  };
+}
+
+function fingerprint(s = state) {
+  return JSON.stringify(buildSavePayload(s));
+}
+
+const EMPTY_FINGERPRINT = fingerprint(DEFAULT_STATE);
+
+function isFormEmpty() {
+  return fingerprint() === EMPTY_FINGERPRINT;
+}
+
+function isLinkedDirty() {
+  return !!session.linkedId && fingerprint() !== session.baseline;
+}
+
+/** Há algo no formulário que se perderia ao substituí-lo? */
+function hasUnsavedWork() {
+  return session.linkedId ? isLinkedDirty() : !isFormEmpty();
+}
+
+function linkForm(record, mode, baseline = fingerprint()) {
+  session.linkedId = String(record.id);
+  session.mode = mode;
+  session.baseline = baseline;
+  session.record = record;
+  if (mode !== 'edit') session.beforeEdit = null;
+  updateSaveUi();
+}
+
+function unlinkForm() {
+  session.linkedId = null;
+  session.mode = null;
+  session.baseline = null;
+  session.record = null;
+  session.beforeEdit = null;
+  updateSaveUi();
+}
+
+function takeSnapshot() {
+  return {
+    state: cloneState(),
+    session: { ...session },
+    touched: [...touched],
+  };
+}
+
+function restoreSnapshot(snapshot) {
+  applyStateToForm(snapshot.state);
+  Object.assign(session, snapshot.session);
+  touched.clear();
+  snapshot.touched.forEach(key => touched.add(key));
+  refreshAll();
+}
+
+function recordToState(record) {
+  return {
+    ssid:              record.ssid || '',
+    ssid5g:            record.ssid5g || '',
+    dualBand:          record.dualBand !== false,
+    password:          record.password || '',
+    securityType:      record.security || 'WPA',
+    hidden:            !!record.hidden,
+    eapMethod:         record.eapMethod || 'PEAP',
+    identity:          record.identity || '',
+    eapPassword:       record.eapPassword || '',
+    phase2:            record.phase2 || '',
+    anonymousIdentity: record.anonymousIdentity || '',
+    adminPassword:     record.adminPassword || '',
+    contract:          record.contract || '',
+    extraNetworks:     normalizeExtraNetworks(record.extraNetworks),
+  };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   SINCRONIZAÇÃO ESTADO ⇄ FORMULÁRIO
+   ══════════════════════════════════════════════════════════════════════════ */
+const TEXT_FIELDS = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'adminPassword', 'contract'];
+const BASE_VALIDATED_FIELDS = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword'];
+
+function updateCounter(id) {
+  const el = $(id);
+  const counter = $(`${id}-counter`);
+  if (!el || !counter) return;
+  const len = el.value.length;
+  counter.textContent = `${len}/32`;
+  counter.classList.toggle('at-limit', len >= 32);
+}
+
+/* Muda sempre que o formulário inteiro é trocado (limpar, abrir, desfazer). */
+let formGeneration = 0;
+
+function applyStateToForm(newState) {
+  formGeneration++;
+  Object.assign(state, DEFAULT_STATE, cloneState(newState));
+  state.extraNetworks = normalizeExtraNetworks(state.extraNetworks);
+
+  TEXT_FIELDS.forEach(id => { $(id).value = state[id]; });
+  $('securityType').value = state.securityType;
+  $('eapMethod').value = state.eapMethod;
+  $('hidden').checked = state.hidden;
+  document.querySelectorAll('input[name="bandMode"]').forEach(r => {
+    r.checked = r.value === (state.dualBand ? 'same' : 'split');
+  });
+  updateCounter('ssid');
+  updateCounter('ssid5g');
+  updateVisibility();
+  renderExtraNetworksForm();
+}
+
+function updateVisibility() {
+  const isEnterprise = state.securityType === 'WPA2-EAP';
+  const isOpen = state.securityType === 'nopass';
+
+  $('ssid5gGroup').hidden = state.dualBand;
+  $('ssidLabelText').textContent = state.dualBand ? 'Nome da rede (SSID)' : 'Nome da rede 2.4 GHz (SSID)';
+  $('ssid').placeholder = state.dualBand ? 'Ex: MinhaRede' : 'Ex: MinhaRede_2.4G';
+  $('bandModeHint').textContent = state.dualBand
+    ? 'Um QR e um cartão para as duas bandas.'
+    : 'Um QR para cada banda e um cartão com os dois nomes.';
+
+  $('passwordGroup').hidden = isOpen || isEnterprise;
+  const enterprise = $('enterpriseFields');
+  enterprise.classList.toggle('enterprise-open', isEnterprise);
+  enterprise.inert = !isEnterprise;
+
+  $('hiddenLabel').textContent = state.hidden ? 'Sim' : 'Não';
+}
+
+/* ── Erros por campo ───────────────────────────────────────────────────── */
+function validatedFieldIds() {
+  const ids = [...BASE_VALIDATED_FIELDS];
+  state.extraNetworks.forEach((_, i) => ids.push(`extraNetworkSsid${i}`, `extraNetworkPassword${i}`));
+  return ids;
+}
+
+function refreshFieldErrors() {
+  const errors = validate(state);
+  validatedFieldIds().forEach(id => {
+    const input = $(id);
+    const errorEl = $(`${id}-error`);
+    const msg = touched.has(id) ? (errors[id] || '') : '';
+    if (errorEl) errorEl.textContent = msg;
+    if (input) {
+      input.classList.toggle('is-invalid', !!msg);
+      if (msg) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+    }
+  });
+}
+
+function markAllTouched() {
+  validatedFieldIds().forEach(id => touched.add(id));
+}
+
+function focusFirstInvalid() {
+  const first = document.querySelector('#wifiForm .is-invalid');
+  if (!first) return;
+  if (isMobile()) setMobileTab('form');
+  if (isDrawerMode()) closeHistoryDrawer({ returnFocus: false });
+  first.focus({ preventScroll: true });
+  first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+/* ── Aviso de caracteres parecidos ─────────────────────────────────────── */
+const CONFUSABLE_PAIRS = [['I', 'l e 1'], ['l', 'I e 1'], ['1', 'I e l'], ['O', '0'], ['0', 'O']];
+
+function confusableWarning(value) {
+  const found = CONFUSABLE_PAIRS.filter(([ch]) => String(value || '').includes(ch)).map(([ch]) => ch);
+  if (!found.length) return '';
+  const tail = ' No cartão, a senha sai numa fonte que diferencia cada um.';
+  if (found.length === 1) {
+    const ch = found[0];
+    const similar = CONFUSABLE_PAIRS.find(([c]) => c === ch)[1];
+    return `Tem “${ch}”, que pode ser confundido com ${similar}.${tail}`;
+  }
+  const quoted = found.map(ch => `“${ch}”`);
+  const list = `${quoted.slice(0, -1).join(', ')} e ${quoted[quoted.length - 1]}`;
+  return `Tem ${list}, fáceis de confundir.${tail}`;
+}
+
+function setWarning(id, message) {
+  const el = $(`${id}-warn`);
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+function refreshWarnings() {
+  const isOpen = state.securityType === 'nopass';
+  setWarning('password', needsWifiPassword(state) ? confusableWarning(state.password) : '');
+  setWarning('adminPassword', confusableWarning(state.adminPassword));
+  state.extraNetworks.forEach((network, i) => {
+    setWarning(`extraNetworkPassword${i}`, isOpen ? '' : confusableWarning(network.password));
+  });
+}
+
+/* ── Botões de salvar, limpar e faixa de edição ────────────────────────── */
+function updateSaveUi() {
+  const saveBtn = $('saveBtn');
+  const linked = !!session.linkedId;
+  const dirty = isLinkedDirty();
+
+  if (!saving) {
+    const views = {
+      new:   { state: 'new',   html: `${ICONS.save} Salvar no histórico` },
+      dirty: { state: 'dirty', html: `${ICONS.save} Salvar alterações` },
+      edit:  { state: 'clean', html: 'Sem alterações' },
+      saved: { state: 'clean', html: `${ICONS.check} Salvo no histórico` },
+    };
+    const view = !linked ? 'new' : dirty ? 'dirty' : session.mode === 'edit' ? 'edit' : 'saved';
+    if (saveBtn.dataset.view !== view) {
+      saveBtn.innerHTML = views[view].html;
+      saveBtn.dataset.view = view;
+      saveBtn.dataset.state = views[view].state;
+    }
+    const clean = views[view].state === 'clean';
+    saveBtn.classList.toggle('is-saved', clean);
+    saveBtn.setAttribute('aria-disabled', String(clean));
+  }
+
+  $('saveAsNewBtn').hidden = !(linked && dirty);
+
+  const clearBtn = $('clearBtn');
+  clearBtn.textContent = linked ? 'Nova rede' : 'Limpar formulário';
+  clearBtn.hidden = !linked && isFormEmpty();
+
+  /* Faixa no topo do formulário */
+  const banner = $('editModeBanner');
+  const record = session.record;
+  if (session.mode === 'edit' && record) {
+    banner.hidden = false;
+    banner.classList.remove('is-dirty');
+    $('editBannerTitle').textContent = `Editando “${record.ssid}”`;
+    $('editBannerMeta').textContent = record.contract ? `· contrato ${record.contract}` : '· sem contrato';
+    $('exitEditBtn').textContent = 'Sair sem salvar';
+  } else if (linked && dirty && record) {
+    banner.hidden = false;
+    banner.classList.add('is-dirty');
+    $('editBannerTitle').textContent = 'Alterações não salvas';
+    $('editBannerMeta').textContent = `em “${record.ssid}”`;
+    $('exitEditBtn').textContent = 'Desfazer alterações';
+  } else {
+    banner.hidden = true;
+  }
+
+  updateHistoryMarks();
+}
+
+/** Chamado a cada mudança no formulário. */
+function onStateChange() {
+  refreshFieldErrors();
+  refreshWarnings();
+  updateSaveUi();
+  updateLinkStaleness();
+  schedulePreview();
+}
+
+function refreshAll() {
+  updateVisibility();
+  renderExtraNetworksForm();
+  onStateChange();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   REDES ADICIONAIS
+   ══════════════════════════════════════════════════════════════════════════ */
+function renderExtraNetworksForm({ focusIndex = null } = {}) {
+  const list = $('extraNetworksList');
+  const addBtn = $('addExtraNetworkBtn');
+  const hint = $('extraNetworksHint');
+  const section = $('extraNetworksSection');
 
   state.extraNetworks = normalizeExtraNetworks(state.extraNetworks);
   const isEnterprise = state.securityType === 'WPA2-EAP';
   const isOpen = state.securityType === 'nopass';
-  const used = getNetworkSlotsUsed(state);
-  const canAdd = !isEnterprise && used < MAX_NETWORKS_PER_RECORD;
+  const count = state.extraNetworks.length;
+  const remaining = MAX_NETWORKS_PER_RECORD - 1 - count;
 
+  $('extraNetworksTitle').textContent = `Redes adicionais (${count})`;
   section.classList.toggle('is-disabled', isEnterprise);
-  addBtn.disabled = !canAdd;
-  hint.textContent = isEnterprise
-    ? 'Redes adicionais nao estao disponiveis para WPA2-EAP.'
-    : `${used}/${MAX_NETWORKS_PER_RECORD} redes neste cadastro.`;
+  list.hidden = isEnterprise;
+  addBtn.disabled = isEnterprise || remaining <= 0;
+  addBtn.textContent = isEnterprise
+    ? 'Indisponível'
+    : remaining > 0
+      ? `+ Adicionar · ${remaining === 1 ? 'resta 1' : `restam ${remaining}`}`
+      : `Limite de ${MAX_NETWORKS_PER_RECORD} redes`;
+
+  if (isEnterprise) {
+    hint.textContent = count
+      ? 'Não disponível em WPA2-EAP. As redes já digitadas voltam se você trocar o tipo de segurança.'
+      : 'Não disponível em WPA2-EAP (Enterprise).';
+  } else if (!count) {
+    hint.textContent = `Para redes separadas, como a de visitantes. Até ${MAX_NETWORKS_PER_RECORD} redes por cadastro.`;
+  } else {
+    hint.textContent = remaining > 0 ? 'Cada rede adicional ganha um QR e um cartão próprios.' : `Até ${MAX_NETWORKS_PER_RECORD} redes por cadastro.`;
+  }
 
   list.innerHTML = state.extraNetworks.map((network, index) => `
     <div class="extra-network-card" data-index="${index}">
       <div class="extra-network-header">
         <strong>Rede adicional ${index + 1}</strong>
-        <button type="button" class="remove-extra-network-btn" data-remove-extra="${index}">Remover</button>
+        <button type="button" class="icon-btn icon-btn-danger" data-remove-extra="${index}"
+                aria-label="Remover rede adicional ${index + 1}${network.ssid ? ` (${escapeHtml(network.ssid)})` : ''}"
+                title="Remover rede">${ICONS.trash}</button>
       </div>
       <div class="form-group">
-        <label for="extraNetworkSsid${index}">Nome da rede (SSID) <span class="required">*</span></label>
-        <input type="text" id="extraNetworkSsid${index}" data-extra-index="${index}" data-extra-field="ssid" value="${escapeAttr(network.ssid)}" maxlength="32" placeholder="Ex: MinhaRede_Visitante">
-        <span class="char-counter" id="extraNetworkSsid${index}-counter">${network.ssid.length}/32</span>
-        <span class="error-msg" id="extraNetworkSsid${index}-error"></span>
+        <label for="extraNetworkSsid${index}">Nome da rede (SSID) <span class="required" aria-hidden="true">*</span></label>
+        <input type="text" id="extraNetworkSsid${index}" data-extra-index="${index}" data-extra-field="ssid"
+               value="${escapeHtml(network.ssid)}" maxlength="32" placeholder="Ex: MinhaRede_Visitante"
+               aria-required="true" aria-describedby="extraNetworkSsid${index}-error extraNetworkSsid${index}-counter">
+        <div class="field-meta">
+          <span class="error-msg" id="extraNetworkSsid${index}-error"></span>
+          <span class="char-counter" id="extraNetworkSsid${index}-counter">0/32</span>
+        </div>
       </div>
-      <div class="form-group ${isOpen ? 'hidden' : ''}">
-        <label for="extraNetworkPassword${index}">Senha <span class="required">*</span></label>
-        <input type="text" id="extraNetworkPassword${index}" data-extra-index="${index}" data-extra-field="password" value="${escapeAttr(network.password)}" minlength="8" maxlength="128" placeholder="Senha da rede adicional">
+      <div class="form-group"${isOpen ? ' hidden' : ''}>
+        <label for="extraNetworkPassword${index}">Senha <span class="required" aria-hidden="true">*</span></label>
+        <input type="text" id="extraNetworkPassword${index}" data-extra-index="${index}" data-extra-field="password"
+               value="${escapeHtml(network.password)}" maxlength="128" placeholder="Senha da rede adicional"
+               aria-required="true" aria-describedby="extraNetworkPassword${index}-error extraNetworkPassword${index}-warn">
         <span class="error-msg" id="extraNetworkPassword${index}-error"></span>
+        <p class="field-warn" id="extraNetworkPassword${index}-warn" hidden></p>
       </div>
     </div>
   `).join('');
 
-  list.querySelectorAll('[data-extra-field]').forEach(input => {
-    input.addEventListener('input', () => {
-      const index = parseInt(input.dataset.extraIndex, 10);
-      const field = input.dataset.extraField;
-      if (!Number.isInteger(index) || !state.extraNetworks[index]) return;
-      state.extraNetworks[index][field] = input.value;
-      if (field === 'ssid') updateSsidCounter(input.id);
-    });
-  });
+  state.extraNetworks.forEach((_, index) => updateCounter(`extraNetworkSsid${index}`));
+  refreshFieldErrors();
+  refreshWarnings();
 
-  list.querySelectorAll('[data-remove-extra]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const index = parseInt(btn.dataset.removeExtra, 10);
-      state.extraNetworks.splice(index, 1);
-      renderExtraNetworksForm();
-    });
-  });
+  if (focusIndex !== null) {
+    const input = $(`extraNetworkSsid${focusIndex}`);
+    if (input) input.focus();
+  }
+}
 
-  state.extraNetworks.forEach((_, index) => updateSsidCounter(`extraNetworkSsid${index}`));
+/** Ajusta as marcações de "tocado" das redes adicionais após inserir/remover. */
+function shiftExtraTouched(index, delta) {
+  const keep = [];
+  touched.forEach(key => {
+    const match = /^extraNetwork(Ssid|Password)(\d+)$/.exec(key);
+    if (!match) { keep.push(key); return; }
+    const i = Number(match[2]);
+    if (delta < 0) {
+      if (i === index) return;
+      keep.push(i > index ? `extraNetwork${match[1]}${i - 1}` : key);
+    } else {
+      keep.push(i >= index ? `extraNetwork${match[1]}${i + 1}` : key);
+    }
+  });
+  touched.clear();
+  keep.forEach(key => touched.add(key));
 }
 
 function addExtraNetwork() {
   if (state.securityType === 'WPA2-EAP') return;
-  if (getNetworkSlotsUsed(state) >= MAX_NETWORKS_PER_RECORD) return;
+  if (1 + state.extraNetworks.length >= MAX_NETWORKS_PER_RECORD) return;
   state.extraNetworks.push({ ssid: '', password: '' });
+  renderExtraNetworksForm({ focusIndex: state.extraNetworks.length - 1 });
+  onStateChange();
+}
+
+function removeExtraNetwork(index) {
+  const [removed] = state.extraNetworks.splice(index, 1);
+  if (!removed) return;
+  shiftExtraTouched(index, -1);
   renderExtraNetworksForm();
+  onStateChange();
+
+  const nextTrash = document.querySelector(`[data-remove-extra="${Math.min(index, state.extraNetworks.length - 1)}"]`);
+  (nextTrash || $('addExtraNetworkBtn')).focus();
+
+  const name = removed.ssid.trim() ? `“${removed.ssid.trim()}”` : `Rede adicional ${index + 1}`;
+  showToast(`${name} removida.`, {
+    duration: UNDO_MS,
+    action: {
+      label: 'Desfazer',
+      onClick: () => {
+        if (state.extraNetworks.length >= MAX_NETWORKS_PER_RECORD - 1) return;
+        state.extraNetworks.splice(index, 0, removed);
+        shiftExtraTouched(index, 1);
+        renderExtraNetworksForm({ focusIndex: index });
+        onStateChange();
+      },
+    },
+  });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   CONFIGURAÇÃO DO FORMULÁRIO
+   PRÉVIA AO VIVO
    ══════════════════════════════════════════════════════════════════════════ */
-function setupForm() {
+let previewTimer = null;
+let previewSelection = 'all';
+let previewTabsSignature = '';
 
-  /* ── Campos de texto / select ── */
-  const ssidCounterIds = ['ssid', 'ssid5g'];
-  ssidCounterIds.forEach(id => {
-    const el      = document.getElementById(id);
-    const counter = document.getElementById(`${id}-counter`);
-    if (!el || !counter) return;
-    const updateCounter = () => {
-      const len = el.value.length;
-      counter.textContent = `${len}/32`;
-      counter.classList.toggle('at-limit', len >= 32);
-    };
-    el.addEventListener('input', updateCounter);
+function schedulePreview(immediate = false) {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(updatePreview, immediate ? 0 : PREVIEW_DEBOUNCE_MS);
+}
+
+function isOutputReady() {
+  return Object.keys(validate(state)).length === 0;
+}
+
+function getPreviewTabs(networks) {
+  if (networks.length < 2) return [];
+  const tabs = [{ key: 'main', label: networks[0].ssid5g ? 'Principal · 2.4 e 5 GHz' : 'Principal' }];
+  networks.slice(1).forEach((n, i) => tabs.push({ key: `extra-${i}`, label: n.ssid || `Rede ${i + 2}` }));
+  tabs.push({ key: 'all', label: 'Todas' });
+  return tabs;
+}
+
+function getPreviewNetworks(networks) {
+  if (networks.length < 2 || previewSelection === 'all') return networks;
+  if (previewSelection === 'main') return [networks[0]];
+  const index = Number(previewSelection.split('-')[1]) + 1;
+  return networks[index] ? [networks[index]] : networks;
+}
+
+function selectPreviewTab(key, { focus = false } = {}) {
+  previewSelection = key;
+  previewTabsSignature = '';
+  updatePreview();
+  if (focus) {
+    const tab = document.querySelector(`#previewTabs [data-key="${key}"]`);
+    if (tab) tab.focus();
+  }
+}
+
+function renderPreviewTabs(tabs) {
+  const el = $('previewTabs');
+  if (!tabs.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    previewTabsSignature = '';
+    previewSelection = 'all';
+    return;
+  }
+  if (!tabs.some(t => t.key === previewSelection)) previewSelection = 'all';
+
+  const signature = JSON.stringify(tabs) + previewSelection;
+  el.hidden = false;
+  if (signature === previewTabsSignature) return;
+  previewTabsSignature = signature;
+
+  const focusedKey = el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  el.innerHTML = '';
+  tabs.forEach(tab => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'preview-tab';
+    b.setAttribute('role', 'tab');
+    b.dataset.key = tab.key;
+    b.id = `previewTab-${tab.key}`;
+    b.setAttribute('aria-controls', 'previewContainer');
+    const selected = tab.key === previewSelection;
+    b.setAttribute('aria-selected', String(selected));
+    b.tabIndex = selected ? 0 : -1;
+    b.textContent = tab.label;
+    el.appendChild(b);
   });
+  if (focusedKey) {
+    const again = el.querySelector(`[data-key="${focusedKey}"]`);
+    if (again) again.focus();
+  }
+}
 
-  const textFields = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'adminPassword', 'contract'];
-  textFields.forEach(id => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('input', () => {
-      state[id] = el.value;
-    });
+function setOutputsEnabled(enabled) {
+  document.querySelectorAll('.output-btn').forEach(btn => {
+    if (!btn.classList.contains('btn-loading')) btn.disabled = !enabled;
   });
+  if (!enabled && activeMenu && activeMenu.menu.id === 'imageMenu') closeMenu();
+}
 
-  /* ── Tipo de segurança ── */
-  const secEl = document.getElementById('securityType');
-  secEl.addEventListener('change', () => {
-    state.securityType = secEl.value;
-    const isEnterprise = state.securityType === 'WPA2-EAP';
-    const isOpen       = state.securityType === 'nopass';
-    document.getElementById('enterpriseFields').classList.toggle('enterprise-open', isEnterprise);
-    document.getElementById('passwordGroup').classList.toggle('hidden', isOpen);
+function updatePreview() {
+  clearTimeout(previewTimer);
+  const errors = validate(state);
+  const valid = Object.keys(errors).length === 0;
+  const zoomBtn = $('previewZoomBtn');
+  const msgEl = $('validationMessage');
+  const textEl = $('validationText');
 
-    if (isOpen) {
-      const pwEl = document.getElementById('password');
-      state.password = '';
-      pwEl.value = '';
-      pwEl.type = 'text';
-      syncPasswordToggleState();
+  setOutputsEnabled(valid);
+
+  if (!valid) {
+    zoomBtn.hidden = true;
+    msgEl.hidden = false;
+    renderPreviewTabs([]);
+    const nothingTyped = !state.ssid.trim() && !state.password && !state.extraNetworks.length;
+    msgEl.classList.toggle('is-empty', nothingTyped);
+    if (nothingTyped) {
+      textEl.textContent = 'Digite o nome da rede e a senha. O cartão aparece aqui.';
+    } else {
+      const items = Object.entries(errors).map(([field, msg]) => `<li>${escapeHtml(errorSummary(field, msg))}</li>`).join('');
+      textEl.innerHTML = `<p class="validation-title">Falta pouco para a prévia:</p><ul>${items}</ul>`;
     }
-    if (isEnterprise) {
-      state.extraNetworks = [];
-    }
-    renderExtraNetworksForm();
-  });
-
-  /* ── EAP Method ── */
-  const eapEl = document.getElementById('eapMethod');
-  eapEl.addEventListener('change', () => {
-    state.eapMethod = eapEl.value;
-  });
-
-  /* ── Rede oculta ── */
-  const hiddenEl = document.getElementById('hidden');
-  hiddenEl.addEventListener('change', () => {
-    state.hidden = hiddenEl.checked;
-    document.getElementById('hiddenLabel').textContent = state.hidden ? 'Sim' : 'Não';
-  });
-
-  /* ── Dual Band toggle ── */
-  const dualBandEl = document.getElementById('dualBand');
-  dualBandEl.addEventListener('change', () => {
-    state.dualBand = dualBandEl.checked;
-    const isActive = state.dualBand;
-    document.getElementById('dualBandLabel').textContent = isActive ? 'Ativo' : 'Inativo';
-    document.getElementById('ssid5gGroup').classList.toggle('hidden', isActive);
-    document.getElementById('ssidLabelText').textContent = isActive
-      ? 'Nome da rede (SSID)'
-      : 'Nome da rede 2.4 GHz (SSID)';
-    document.getElementById('ssid').placeholder = isActive ? 'Ex: MinhaRede' : 'Ex: MinhaRede_2.4G';
-    renderExtraNetworksForm();
-  });
-
-  document.getElementById('addExtraNetworkBtn').addEventListener('click', addExtraNetwork);
-
-  /* ── Toggle mostrar/ocultar senha ── */
-  document.getElementById('togglePassword').addEventListener('click', () => {
-    const pw = document.getElementById('password');
-    pw.type = (pw.type === 'password') ? 'text' : 'password';
-    syncPasswordToggleState();
-  });
-
-  /* ── Botão Limpar ── */
-  document.getElementById('clearBtn').addEventListener('click', () => {
-    exitEditMode();
-    Object.assign(state, {
-      ssid: '', ssid5g: '', dualBand: true, password: '', securityType: 'WPA', hidden: false,
-      eapMethod: 'PEAP', identity: '', eapPassword: '',
-      phase2: '', anonymousIdentity: '', adminPassword: '', contract: '', extraNetworks: [],
-    });
-    document.getElementById('wifiForm').reset();
-    document.getElementById('password').type = 'text';
-    document.getElementById('hiddenLabel').textContent = 'Não';
-    document.getElementById('dualBandLabel').textContent = 'Ativo';
-    document.getElementById('ssid5gGroup').classList.add('hidden');
-    document.getElementById('ssidLabelText').textContent = 'Nome da rede (SSID)';
-    document.getElementById('ssid').placeholder = 'Ex: MinhaRede';
-    document.getElementById('enterpriseFields').classList.remove('enterprise-open');
-    document.getElementById('passwordGroup').classList.remove('hidden');
-    document.querySelectorAll('.error-msg').forEach(el => { el.textContent = ''; });
-    syncPasswordToggleState();
-    renderExtraNetworksForm();
-
-    /* Reseta o preview */
-    document.getElementById('previewCanvas').style.display = 'none';
-    document.getElementById('validationMessage').classList.remove('hidden');
-    document.querySelectorAll('.download-btn').forEach(b => { b.disabled = true; });
-    document.getElementById('temporaryLinkResult').hidden = true;
-    document.getElementById('temporaryLinkUrl').value = '';
-  });
-
-  /* ── Download COMBO ── */
-  document.getElementById('downloadCombo').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-    const btn = document.getElementById('downloadCombo');
-    await withButtonLoading(btn, 'Gerando...', async () => {
-      downloadCanvas(renderCombo(exportScale()), 'WiFi.png');
-    });
-    showToast('Download COMBO iniciado!');
-  });
-
-  /* ── Download Card ── */
-  document.getElementById('downloadCard').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-    const btn = document.getElementById('downloadCard');
-    await withButtonLoading(btn, 'Gerando...', async () => {
-      downloadCanvas(renderCardOnly(exportScale()), 'card.png');
-    });
-    showToast('Download Card iniciado!');
-  });
-
-  /* ── Download QR ── */
-  document.getElementById('downloadQR').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-    const btn = document.getElementById('downloadQR');
-    await withButtonLoading(btn, 'Gerando...', async () => {
-      downloadCanvas(renderQROnly(exportScale()), 'qr.png');
-    });
-    showToast('Download QR iniciado!');
-  });
-
-  /* ── Imprimir ── */
-  function getComboAspectRatio() {
-    const metrics = getGridMetrics('combo', 1);
-    return metrics.tileW / metrics.tileH;
+    return;
   }
 
-  function getPrintSize() {
-    const mode = document.querySelector('input[name="printSize"]:checked').value;
-    if (mode === 'full') return { pw: '18cm', ph: '26cm' };
-    if (mode === 'custom') {
-      const w = parseFloat(document.getElementById('printCustomW').value) || 9.2;
-      const h = parseFloat(document.getElementById('printCustomH').value) || 12.0;
-      return { pw: w + 'cm', ph: h + 'cm' };
-    }
-    const h = 12;
-    return { pw: (h * getComboAspectRatio()).toFixed(1) + 'cm', ph: h + 'cm' };
+  const networks = getRenderableNetworks(state);
+  renderPreviewTabs(getPreviewTabs(networks));
+  const shown = getPreviewNetworks(networks);
+
+  try {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const combo = renderCombo(dpr, shown);
+    const canvas = $('previewCanvas');
+    canvas.width = combo.width;
+    canvas.height = combo.height;
+    canvas.style.width = `${Math.round(combo.width / dpr)}px`;
+    canvas.getContext('2d').drawImage(combo, 0, 0);
+    msgEl.hidden = true;
+    zoomBtn.hidden = false;
+    zoomBtn.setAttribute('aria-label', `Ampliar prévia de ${shown.map(n => n.ssid).join(', ')}`);
+  } catch (e) {
+    console.error('Preview render failed:', e);
+  }
+}
+
+function openZoom() {
+  if (!isOutputReady()) return;
+  const shown = getPreviewNetworks(getRenderableNetworks(state));
+  const combo = renderCombo(2, shown);
+  const canvas = $('zoomCanvas');
+  canvas.width = combo.width;
+  canvas.height = combo.height;
+  canvas.getContext('2d').drawImage(combo, 0, 0);
+  $('zoomDialog').showModal();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   SALVAR NO HISTÓRICO
+   ══════════════════════════════════════════════════════════════════════════ */
+function normalizeKey(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function findDuplicate(payload) {
+  const ssid = normalizeKey(payload.ssid);
+  const contract = normalizeKey(payload.contract);
+  for (const record of records.values()) {
+    if (normalizeKey(record.ssid) === ssid && normalizeKey(record.contract) === contract) return record;
+  }
+  return null;
+}
+
+function serverMessage(data, status) {
+  if (data && Array.isArray(data.errors) && data.errors.length) return data.errors.join(' ');
+  if (data && data.error) return data.error;
+  return `O servidor respondeu com erro ${status}.`;
+}
+
+function failureText(error) {
+  return error instanceof TypeError ? 'Sem conexão com o servidor. Confira a internet.' : error.message;
+}
+
+function setSaveLoading(on) {
+  const btn = $('saveBtn');
+  saving = on;
+  btn.classList.toggle('btn-loading', on);
+  if (on) {
+    btn.innerHTML = `${ICONS.spinner} Salvando…`;
+    btn.dataset.state = 'saving';
+    btn.dataset.view = 'saving';
+    btn.setAttribute('aria-disabled', 'true');
+  }
+  $('saveAsNewBtn').disabled = on;
+  if (!on) updateSaveUi();
+}
+
+/**
+ * Salva o formulário.
+ *   asNew        → sempre cria um registro novo
+ *   targetId     → força atualizar esse registro (usado no "Tentar de novo")
+ *   skipDuplicate→ não pergunta sobre registro igual
+ */
+async function save({ asNew = false, targetId, skipDuplicate = false } = {}) {
+  if (saving) return;
+
+  const errors = validate(state);
+  if (Object.keys(errors).length) {
+    markAllTouched();
+    refreshFieldErrors();
+    focusFirstInvalid();
+    return;
   }
 
-  document.querySelectorAll('input[name="printSize"]').forEach(r => {
-    r.addEventListener('change', () => {
-      document.getElementById('printCustomInputs').classList.toggle('visible', r.value === 'custom');
-    });
-  });
+  const payload = buildSavePayload(state);
+  const sentFingerprint = JSON.stringify(payload);
+  let id = targetId;
 
-  document.getElementById('printCustomW').addEventListener('input', function () {
-    const w = parseFloat(this.value);
-    if (!isNaN(w) && w > 0) {
-      document.getElementById('printCustomH').value = (w / getComboAspectRatio()).toFixed(1);
+  if (id === undefined) {
+    id = null;
+    if (!asNew && session.linkedId) {
+      if (sentFingerprint === session.baseline) {
+        showToast('Já está salvo no histórico.');
+        return;
+      }
+      id = session.linkedId;
     }
-  });
-
-  document.getElementById('printCustomH').addEventListener('input', function () {
-    const h = parseFloat(this.value);
-    if (!isNaN(h) && h > 0) {
-      document.getElementById('printCustomW').value = (h * getComboAspectRatio()).toFixed(1);
-    }
-  });
-
-  const copiesInput   = document.getElementById('printCopies');
-  const copiesDisplay = document.getElementById('copiesDisplay');
-  document.getElementById('copiesDown').addEventListener('click', () => {
-    const v = parseInt(copiesInput.value);
-    if (v > 1) { copiesInput.value = v - 1; copiesDisplay.textContent = v - 1; }
-  });
-  document.getElementById('copiesUp').addEventListener('click', () => {
-    const v = parseInt(copiesInput.value);
-    if (v < 10) { copiesInput.value = v + 1; copiesDisplay.textContent = v + 1; }
-  });
-
-  function getPrintPayload() {
-    return {
-      ...getPrintSize(),
-      rotated: document.querySelector('input[name="printOrientation"]:checked').value === 'landscape',
-      copies: parseInt(copiesInput.value, 10) || 1,
-      dataUrls: renderComboTiles(CFG.SCALE_NORMAL).map(canvas => canvas.toDataURL('image/png')),
-    };
   }
 
-  document.getElementById('printBtn').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-    const win = window.open('', '_blank');
-    if (!win) { alert('Permita pop-ups para usar a função de impressão.'); return; }
-    try {
-      const { renderPrintPage } = await import('/lib/print-page.mjs');
-      win.document.write(renderPrintPage(getPrintPayload()));
-      win.document.close();
-    } catch (error) {
-      win.close();
-      showToast('Não foi possível preparar a impressão. Tente novamente.');
+  if (!asNew && !id && !skipDuplicate) {
+    const dup = findDuplicate(payload);
+    if (dup) {
+      const contractText = dup.contract ? ` com o contrato ${dup.contract}` : ' sem contrato';
+      const choice = await askChoice({
+        title: 'Já existe essa rede no histórico',
+        text: `“${dup.ssid}”${contractText} foi salva ${relativeTime(dup.createdAt)}. Quer atualizar esse registro ou salvar outro?`,
+        actions: [
+          { label: 'Cancelar', value: null },
+          { label: 'Salvar outro', value: 'new' },
+          { label: 'Atualizar existente', value: 'update', variant: 'primary', autofocus: true },
+        ],
+      });
+      if (!choice) return;
+      if (choice === 'update') id = String(dup.id);
     }
-  });
+  }
 
-  async function createTemporaryLink(payload) {
-    const response = await fetch('/api/temporary-links', {
-      method: 'POST',
+  setSaveLoading(true);
+  const generation = formGeneration;
+  try {
+    const res = await fetch(id ? `/api/networks/${encodeURIComponent(id)}` : '/api/networks', {
+      method: id ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: sentFingerprint,
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Não foi possível criar o link.');
-    return {
-      url: new URL(result.path, window.location.origin).href,
-      expiresAt: result.expiresAt,
-    };
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data) throw new Error(serverMessage(data, res.status));
+
+    upsertRecord(data);
+    /* Só vincula se o formulário ainda é o mesmo que foi enviado */
+    const sameForm = generation === formGeneration;
+    if (sameForm) linkForm(data, 'saved', sentFingerprint);
+    showToast(id ? `Alterações em “${data.ssid}” salvas.` : `“${data.ssid}” salva no histórico.`, { type: 'success' });
+    if (sameForm && isMobile()) setMobileTab('preview');
+  } catch (error) {
+    showToast(`Não foi possível salvar. ${failureText(error)}`, {
+      type: 'error',
+      persistent: true,
+      action: { label: 'Tentar de novo', onClick: () => save({ asNew, targetId: id, skipDuplicate: true }) },
+    });
+  } finally {
+    setSaveLoading(false);
   }
-
-  async function copyGeneratedLink(linkRequest) {
-    try {
-      const clipboard = navigator.clipboard;
-      if (clipboard?.write && typeof ClipboardItem === 'function') {
-        // Inicia a cópia durante o clique e aguarda o endereço retornado pela API.
-        const text = linkRequest.then(({ url }) => new Blob([url], { type: 'text/plain' }));
-        await Promise.all([text, clipboard.write([new ClipboardItem({ 'text/plain': text })])]);
-      } else {
-        const { url } = await linkRequest;
-        await clipboard.writeText(url);
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  document.getElementById('temporaryLinkBtn').addEventListener('click', async (event) => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-    // Capture the current cards before the form can be edited during the request.
-    const linkRequest = createTemporaryLink(getPrintPayload());
-    const copied = copyGeneratedLink(linkRequest);
-    await withButtonLoading(event.currentTarget, 'Criando link...', async () => {
-      try {
-        const { url, expiresAt } = await linkRequest;
-        document.getElementById('temporaryLinkUrl').value = url;
-        document.getElementById('openTemporaryLink').href = url;
-        document.getElementById('temporaryLinkExpiry').textContent =
-          'Válido por 6 horas, até ' + new Date(expiresAt).toLocaleString('pt-BR') + '.';
-        document.getElementById('temporaryLinkResult').hidden = false;
-        showToast(await copied
-          ? 'Link temporário copiado!'
-          : 'Link temporário criado! Clique em Copiar link para compartilhar.');
-      } catch (error) {
-        showToast(error.message || 'Não foi possível criar o link. Tente novamente.');
-      }
-    });
-  });
-
-  document.getElementById('copyTemporaryLink').addEventListener('click', async () => {
-    const input = document.getElementById('temporaryLinkUrl');
-    try {
-      await navigator.clipboard.writeText(input.value);
-      showToast('Link copiado!');
-    } catch {
-      input.focus();
-      input.select();
-      showToast('Selecione e copie o link acima.');
-    }
-  });
-
-  /* ── Salvar PDF ── */
-  document.getElementById('savePdfBtn').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-
-    const btn = document.getElementById('savePdfBtn');
-    await withButtonLoading(btn, 'Gerando PDF...', async () => {
-      const { pw, ph } = getPrintSize();
-      const isLandscape = document.querySelector('input[name="printOrientation"]:checked').value === 'landscape';
-      const copies = parseInt(document.getElementById('printCopies').value) || 1;
-
-      const tileCanvases = renderComboTiles(CFG.SCALE_NORMAL);
-      const dataUrls = tileCanvases.map(src => {
-        if (!isLandscape) return src.toDataURL('image/png');
-
-        const rotatedCanvas = document.createElement('canvas');
-        rotatedCanvas.width = src.height;
-        rotatedCanvas.height = src.width;
-        const rc = rotatedCanvas.getContext('2d');
-        rc.translate(src.height, 0);
-        rc.rotate(Math.PI / 2);
-        rc.drawImage(src, 0, 0);
-        return rotatedCanvas.toDataURL('image/png');
-      });
-      const pdfImages = Array.from({ length: copies }, () => dataUrls).flat();
-
-      // Dimensões da imagem no PDF em mm (invertidas se landscape, pois a imagem já está rotacionada)
-      const imgW = (isLandscape ? parseFloat(ph) : parseFloat(pw)) * 10;
-      const imgH = (isLandscape ? parseFloat(pw) : parseFloat(ph)) * 10;
-
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-
-      const pageW = 210, pageH = 297;
-      const margin = 5, gap = 4;
-
-      // Quantas cópias cabem por linha (centralizado horizontalmente)
-      const cols = Math.max(1, Math.floor((pageW - 2 * margin + gap) / (imgW + gap)));
-
-      let y = margin;
-
-      for (let i = 0; i < pdfImages.length; ) {
-        // Nova página se ultrapassar altura disponível
-        if (i > 0 && y + imgH > pageH - margin) {
-          doc.addPage();
-          y = margin;
-        }
-
-        // Quantas imagens cabem nesta linha e centraliza a linha na página
-        const rowCount = Math.min(cols, pdfImages.length - i);
-        const rowW = rowCount * imgW + (rowCount - 1) * gap;
-        const startX = (pageW - rowW) / 2;
-
-        let x = startX;
-        for (let j = 0; j < rowCount; j++) {
-          doc.addImage(pdfImages[i + j], 'PNG', x, y, imgW, imgH);
-          x += imgW + gap;
-        }
-
-        i += rowCount;
-        y += imgH + gap;
-      }
-
-      const ssid = document.getElementById('ssid').value || 'WiFi';
-      doc.save(`WiFi-${ssid}.pdf`);
-    });
-    showToast('PDF gerado!');
-  });
-
-  /* ── Qualidade altera o preview se já estiver visível ── */
-  document.querySelectorAll('input[name="quality"]').forEach(r => {
-    r.addEventListener('change', () => {
-      if (document.getElementById('previewCanvas').style.display !== 'none') {
-        updatePreview();
-      }
-    });
-  });
-
-  /* ── Botão Gerar QR Wi-Fi ── */
-  document.getElementById('generateBtn').addEventListener('click', async () => {
-    const errors = validate(state);
-    showErrors(errors);
-    if (Object.keys(errors).length) return;
-
-    /* Renderiza o preview */
-    updatePreview();
-
-    /* Salva/atualiza no banco de dados */
-    const btn = document.getElementById('generateBtn');
-    btn.disabled = true;
-    const originalText = btn.innerHTML;
-    btn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-           stroke-linejoin="round" class="spin">
-        <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-      </svg>
-      Salvando...`;
-
-    const payload = {
-      ssid:              state.ssid,
-      ssid5g:            state.ssid5g,
-      dualBand:          state.dualBand,
-      password:          state.password,
-      security:          state.securityType,
-      hidden:            state.hidden,
-      eapMethod:         state.eapMethod,
-      identity:          state.identity,
-      eapPassword:       state.eapPassword,
-      phase2:            state.phase2,
-      anonymousIdentity: state.anonymousIdentity,
-      adminPassword:     state.adminPassword || null,
-      contract:          state.contract || null,
-      extraNetworks:     normalizeExtraNetworks(state.extraNetworks),
-    };
-
-    try {
-      const isEditing = editingId !== null;
-      const url    = isEditing ? `/api/networks/${editingId}` : '/api/networks';
-      const method = isEditing ? 'PUT' : 'POST';
-
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const record = await res.json();
-        if (isEditing) {
-          updateHistoryItem(record);
-          exitEditMode();
-          showToast('Rede atualizada com sucesso!');
-        } else {
-          prependToHistory([record]);
-          if (!latestTimestamp || record.createdAt > latestTimestamp) {
-            latestTimestamp = record.createdAt;
-          }
-        }
-      } else {
-        const data = await res.json().catch(() => null);
-        console.error('Erro ao salvar:', data);
-      }
-    } catch (e) {
-      console.error('Erro de rede ao salvar:', e);
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = originalText;
-    }
-  });
-
-  syncPasswordToggleState();
-  renderExtraNetworksForm();
-
-  /* ── Cancelar edição ── */
-  document.getElementById('cancelEditBtn').addEventListener('click', () => {
-    exitEditMode();
-  });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
-   BUSCA NO HISTÓRICO
+   LIMPAR, CARREGAR E SAIR DA EDIÇÃO
    ══════════════════════════════════════════════════════════════════════════ */
-function setupHistorySearch() {
-  const searchEl = document.getElementById('historySearch');
-  if (!searchEl) return;
-
-  const iconEl = document.querySelector('.history-search-icon');
-
-  searchEl.addEventListener('input', () => {
-    const q = searchEl.value.trim().toLowerCase();
-
-    if (iconEl) iconEl.style.opacity = searchEl.value ? '0' : '1';
-
-    document.querySelectorAll('#historyList .history-item').forEach(item => {
-      const ssid     = item.dataset.ssid     || '';
-      const contract = item.dataset.contract || '';
-      const visible  = !q || ssid.includes(q) || contract.includes(q);
-      item.style.display = visible ? '' : 'none';
-    });
+function clearForm() {
+  const wasLinked = !!session.linkedId;
+  const snapshot = takeSnapshot();
+  applyStateToForm(DEFAULT_STATE);
+  touched.clear();
+  unlinkForm();
+  refreshAll();
+  $('ssid').focus();
+  showToast(wasLinked ? 'Formulário pronto para uma nova rede.' : 'Formulário limpo.', {
+    duration: UNDO_MS,
+    action: { label: 'Desfazer', onClick: () => restoreSnapshot(snapshot) },
   });
 }
 
-/* ══════════════════════════════════════════════════════════════════════════
-   HISTÓRICO — POLLING & RENDERIZAÇÃO
-   ══════════════════════════════════════════════════════════════════════════ */
-let latestTimestamp    = null;
-let pollInterval      = null;
-let initialFetchDone  = false;
-const POLL_MS         = 5000;
-const knownIds        = new Set();
-
-function escapeHtml(str) {
-  const d = document.createElement('div');
-  d.textContent = str;
-  return d.innerHTML;
+async function confirmReplaceForm() {
+  if (!hasUnsavedWork()) return true;
+  const choice = await askChoice({
+    title: 'Substituir o formulário?',
+    text: 'O que está no formulário ainda não foi salvo e será perdido.',
+    actions: [
+      { label: 'Substituir', value: 'replace', variant: 'danger' },
+      { label: 'Continuar editando', value: null, variant: 'primary', autofocus: true },
+    ],
+  });
+  return choice === 'replace';
 }
 
-function removeSkeleton() {
-  const skel = document.getElementById('historySkeleton');
-  if (skel) skel.remove();
+/**
+ * Coloca um registro do histórico no formulário.
+ *   'saved'    → abrir (vinculado; prévia pronta para imprimir)
+ *   'edit'     → editar (vinculado; "Sair sem salvar" volta ao anterior)
+ *   'template' → usar como base para uma rede nova (sem vínculo)
+ */
+async function loadRecord(record, mode) {
+  const id = String(record.id);
+  const alreadyHere = session.linkedId === id && !isLinkedDirty();
+  if (!alreadyHere && !(await confirmReplaceForm())) return;
+
+  const before = takeSnapshot();
+  applyStateToForm(recordToState(record));
+  touched.clear();
+
+  if (mode === 'template') {
+    unlinkForm();
+  } else {
+    linkForm(record, mode);
+    if (mode === 'edit') session.beforeEdit = alreadyHere ? session.beforeEdit || before : before;
+  }
+  refreshAll();
+  updatePreview();
+
+  if (isDrawerMode()) closeHistoryDrawer({ returnFocus: false });
+  if (mode === 'saved') {
+    if (isMobile()) setMobileTab('preview');
+    const printBtn = $('printBtn');
+    if (!printBtn.disabled) printBtn.focus({ preventScroll: true });
+    $('previewPanel').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  } else {
+    if (isMobile()) setMobileTab('form');
+    $('ssid').focus({ preventScroll: true });
+    $('formPanel').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (mode === 'template') showToast(`Base: “${record.ssid}”. Ao salvar, vira uma rede nova.`);
+  }
+}
+
+function exitEdit() {
+  if (session.mode === 'edit' && session.beforeEdit) {
+    restoreSnapshot(session.beforeEdit);
+    showToast('Edição cancelada. Nada foi alterado no histórico.');
+  } else if (session.record) {
+    const record = session.record;
+    applyStateToForm(recordToState(record));
+    touched.clear();
+    linkForm(record, 'saved');
+    refreshAll();
+    showToast('Alterações desfeitas.');
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   OPÇÕES DE IMPRESSÃO
+   ══════════════════════════════════════════════════════════════════════════ */
+const printOptions = {
+  size: 'default',
+  orientation: 'landscape',
+  copies: 1,
+  customW: 9.2,
+  customH: 12.0,
+};
+
+function loadPrintOptions() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PRINT_OPTIONS_KEY) || 'null');
+    if (!saved || typeof saved !== 'object') return;
+    if (['default', 'full', 'custom'].includes(saved.size)) printOptions.size = saved.size;
+    if (['portrait', 'landscape'].includes(saved.orientation)) printOptions.orientation = saved.orientation;
+    if (Number.isInteger(saved.copies) && saved.copies >= 1 && saved.copies <= 10) printOptions.copies = saved.copies;
+    if (Number.isFinite(saved.customW) && saved.customW >= 1 && saved.customW <= 20) printOptions.customW = saved.customW;
+    if (Number.isFinite(saved.customH) && saved.customH >= 1 && saved.customH <= 28) printOptions.customH = saved.customH;
+  } catch { /* opções padrão */ }
+}
+
+function savePrintOptions() {
+  try { localStorage.setItem(PRINT_OPTIONS_KEY, JSON.stringify(printOptions)); } catch { /* sem armazenamento */ }
+}
+
+function applyPrintOptionsToForm() {
+  document.querySelectorAll('input[name="printSize"]').forEach(r => { r.checked = r.value === printOptions.size; });
+  document.querySelectorAll('input[name="printOrientation"]').forEach(r => { r.checked = r.value === printOptions.orientation; });
+  $('printCustomW').value = printOptions.customW.toFixed(1);
+  $('printCustomH').value = printOptions.customH.toFixed(1);
+  $('printCopies').value = String(printOptions.copies);
+  $('copiesDisplay').textContent = String(printOptions.copies);
+  $('copiesDown').disabled = printOptions.copies <= 1;
+  $('copiesUp').disabled = printOptions.copies >= 10;
+  $('printCustomInputs').hidden = printOptions.size !== 'custom';
+  updatePrintSummary();
+}
+
+function updatePrintSummary() {
+  const size = printOptions.size === 'full'
+    ? 'Folha inteira'
+    : printOptions.size === 'custom'
+      ? `${printOptions.customW.toFixed(1).replace('.', ',')} × ${printOptions.customH.toFixed(1).replace('.', ',')} cm`
+      : 'Padrão';
+  const orientation = printOptions.orientation === 'landscape' ? 'Deitada' : 'Em pé';
+  const copies = `${printOptions.copies} ${plural(printOptions.copies, 'cópia', 'cópias')}`;
+  $('printSummaryText').textContent = `${size} · ${orientation} · ${copies}`;
+}
+
+function onPrintOptionsChange() {
+  savePrintOptions();
+  applyPrintOptionsToForm();
+  updateLinkStaleness();
+}
+
+function getComboAspectRatio() {
+  const metrics = getGridMetrics('combo', 1);
+  return metrics.tileW / metrics.tileH;
+}
+
+function getPrintSize() {
+  if (printOptions.size === 'full') return { pw: '18cm', ph: '26cm' };
+  if (printOptions.size === 'custom') {
+    return { pw: `${printOptions.customW.toFixed(1)}cm`, ph: `${printOptions.customH.toFixed(1)}cm` };
+  }
+  const h = 12;
+  return { pw: `${(h * getComboAspectRatio()).toFixed(1)}cm`, ph: `${h}cm` };
+}
+
+function getPrintPayload(scale = EXPORT_SCALE) {
+  return {
+    ...getPrintSize(),
+    rotated: printOptions.orientation === 'landscape',
+    copies: printOptions.copies,
+    dataUrls: renderComboTiles(scale).map(canvas => canvas.toDataURL('image/png')),
+  };
+}
+
+function printSignature() {
+  return JSON.stringify(printOptions);
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   SAÍDAS: IMPRIMIR, PDF, IMAGEM E LINK
+   ══════════════════════════════════════════════════════════════════════════ */
+function currentSlug() {
+  return fileSlug(state.ssid.trim());
+}
+
+function downloadCanvas(canvas, filename) {
+  return new Promise(resolve => {
+    canvas.toBlob(blob => {
+      const a = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      a.download = filename;
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      resolve();
+    }, 'image/png');
+  });
+}
+
+const DOWNLOADS = {
+  combo: { render: renderCombo, file: slug => `WiFi-${slug}.png`, done: 'Imagem completa baixada.' },
+  card:  { render: renderCardOnly, file: slug => `Cartao-${slug}.png`, done: 'Cartão baixado.' },
+  qr:    { render: renderQROnly, file: slug => `QR-${slug}.png`, done: 'QR baixado.' },
+};
+
+async function downloadImage(kind) {
+  if (!isOutputReady()) return;
+  const config = DOWNLOADS[kind];
+  const btn = $('imageMenuBtn');
+  await withButtonLoading(btn, 'Gerando…', async () => {
+    await assetsReady;
+    await downloadCanvas(config.render(EXPORT_SCALE), config.file(currentSlug()));
+  });
+  btn.focus();
+  showToast(config.done, { type: 'success' });
+}
+
+async function printCards() {
+  if (!isOutputReady()) return;
+  const win = window.open('', '_blank');
+  if (!win) {
+    showToast('O navegador bloqueou a nova aba. Permita pop-ups para imprimir.', { type: 'error', persistent: true });
+    return;
+  }
+  win.document.write('<!DOCTYPE html><title>Preparando impressão…</title><p style="font-family:system-ui,sans-serif;padding:24px">Preparando impressão…</p>');
+  try {
+    await withButtonLoading($('printBtn'), 'Preparando…', async () => {
+      await assetsReady;
+      const { renderPrintPage } = await import('/lib/print-page.mjs');
+      const html = renderPrintPage(getPrintPayload());
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    });
+  } catch (error) {
+    win.close();
+    showToast('Não foi possível preparar a impressão. Tente de novo.', { type: 'error' });
+  }
+}
+
+async function savePdf() {
+  if (!isOutputReady()) return;
+  const btn = $('savePdfBtn');
+  await withButtonLoading(btn, 'Gerando…', async () => {
+    await assetsReady;
+    const { pw, ph } = getPrintSize();
+    const isLandscape = printOptions.orientation === 'landscape';
+    const copies = printOptions.copies;
+
+    const dataUrls = renderComboTiles(EXPORT_SCALE).map(src => {
+      if (!isLandscape) return src.toDataURL('image/png');
+      const rotated = document.createElement('canvas');
+      rotated.width = src.height;
+      rotated.height = src.width;
+      const rc = rotated.getContext('2d');
+      rc.translate(src.height, 0);
+      rc.rotate(Math.PI / 2);
+      rc.drawImage(src, 0, 0);
+      return rotated.toDataURL('image/png');
+    });
+    /* Cada imagem é processada uma vez; as cópias reaproveitam pelo alias. */
+    const pdfImages = Array.from({ length: copies }, () => dataUrls.map((url, index) => ({ url, alias: `tile${index}` }))).flat();
+
+    // Dimensões em mm (invertidas se deitada, pois a imagem já está girada)
+    const imgW = (isLandscape ? parseFloat(ph) : parseFloat(pw)) * 10;
+    const imgH = (isLandscape ? parseFloat(pw) : parseFloat(ph)) * 10;
+
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const pageW = 210, pageH = 297;
+    const margin = 5, gap = 4;
+    const cols = Math.max(1, Math.floor((pageW - 2 * margin + gap) / (imgW + gap)));
+
+    let y = margin;
+    for (let i = 0; i < pdfImages.length; ) {
+      if (i > 0 && y + imgH > pageH - margin) {
+        doc.addPage();
+        y = margin;
+      }
+      const rowCount = Math.min(cols, pdfImages.length - i);
+      const rowW = rowCount * imgW + (rowCount - 1) * gap;
+      let x = (pageW - rowW) / 2;
+      for (let j = 0; j < rowCount; j++) {
+        const { url, alias } = pdfImages[i + j];
+        /* 'FAST' comprime a imagem dentro do PDF: sem isso, 4 redes geram ~170 MB */
+        doc.addImage(url, 'PNG', x, y, imgW, imgH, alias, 'FAST');
+        x += imgW + gap;
+      }
+      i += rowCount;
+      y += imgH + gap;
+    }
+
+    doc.save(`WiFi-${currentSlug()}.pdf`);
+  });
+  showToast('PDF baixado.', { type: 'success' });
+}
+
+/**
+ * Monta os dados do link temporário na qualidade máxima. Se passar do
+ * limite do servidor (3 MiB ou 6000 px por lado), reduz só para o link.
+ */
+function buildLinkPayload() {
+  for (const scale of [EXPORT_SCALE, 3, 2]) {
+    const metrics = getGridMetrics('combo', scale);
+    if (metrics.tileW > TEMP_LINK_MAX_SIDE || metrics.tileH > TEMP_LINK_MAX_SIDE) continue;
+    const payload = getPrintPayload(scale);
+    const bytes = JSON.stringify(payload).length;
+    if (bytes <= TEMP_LINK_MAX_BYTES - 4096) return { payload, scale, bytes };
+  }
+  throw new Error('Os cartões ficaram grandes demais para um link. Use Imprimir ou PDF.');
+}
+
+async function createTemporaryLink(payload) {
+  const response = await fetch('/api/temporary-links', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new Error((result && result.error) || 'Não foi possível criar o link.');
+  return {
+    url: new URL(result.path, window.location.origin).href,
+    expiresAt: result.expiresAt,
+  };
+}
+
+/** Começa a cópia ainda dentro do clique (exigência do Safari) e espera o endereço. */
+async function copyWhenReady(urlPromise) {
+  try {
+    const clipboard = navigator.clipboard;
+    if (clipboard && clipboard.write && typeof ClipboardItem === 'function') {
+      const blob = urlPromise.then(url => new Blob([url], { type: 'text/plain' }));
+      await Promise.all([blob, clipboard.write([new ClipboardItem({ 'text/plain': blob })])]);
+    } else {
+      await clipboard.writeText(await urlPromise);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatExpiry(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const time = date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const tomorrow = new Date();
+  tomorrow.setDate(today.getDate() + 1);
+  if (date.toDateString() === today.toDateString()) return `expira hoje às ${time}`;
+  if (date.toDateString() === tomorrow.toDateString()) return `expira amanhã às ${time}`;
+  return `expira em ${date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${time}`;
+}
+
+let linkInfo = null; // { formFingerprint, printSig, ssid, reduced }
+
+function updateLinkStaleness() {
+  const box = $('temporaryLinkResult');
+  if (!linkInfo || box.hidden) return;
+  const stale = linkInfo.formFingerprint !== fingerprint() || linkInfo.printSig !== printSignature();
+  box.classList.toggle('is-stale', stale);
+  const note = $('temporaryLinkNote');
+  if (stale) {
+    note.textContent = 'Você mudou o formulário ou a impressão depois de criar este link. Ele ainda mostra a versão antiga: gere outro para incluir as mudanças.';
+  } else {
+    note.textContent = `Mostra “${linkInfo.ssid}” como está agora. Se mudar algo, gere outro link.`
+      + (linkInfo.reduced ? ' A imagem do link saiu em qualidade um pouco menor para caber no limite do servidor.' : '');
+  }
+}
+
+async function makeTemporaryLink() {
+  if (!isOutputReady()) return;
+  const btn = $('temporaryLinkBtn');
+  let resolveUrl;
+  let rejectUrl;
+  const urlPromise = new Promise((resolve, reject) => { resolveUrl = resolve; rejectUrl = reject; });
+  urlPromise.catch(() => {});
+  const copied = copyWhenReady(urlPromise);
+  const snapshotFingerprint = fingerprint();
+  const snapshotPrint = printSignature();
+  const ssid = state.ssid.trim();
+
+  await withButtonLoading(btn, 'Criando…', async () => {
+    try {
+      await assetsReady;
+      const { payload, scale } = buildLinkPayload();
+      const { url, expiresAt } = await createTemporaryLink(payload);
+      resolveUrl(url);
+      const wasCopied = await copied;
+
+      linkInfo = { formFingerprint: snapshotFingerprint, printSig: snapshotPrint, ssid, reduced: scale < EXPORT_SCALE };
+      $('temporaryLinkUrl').value = url;
+      $('openTemporaryLink').href = url;
+      $('temporaryLinkStatus').textContent = wasCopied ? 'Link copiado' : 'Link criado';
+      $('temporaryLinkExpiry').textContent = `· ${formatExpiry(expiresAt)}`;
+      $('temporaryLinkResult').hidden = false;
+      updateLinkStaleness();
+      showToast(wasCopied ? 'Link copiado. É só colar na conversa.' : 'Link criado. Use “Copiar de novo” para copiar.', { type: 'success' });
+    } catch (error) {
+      rejectUrl(error);
+      showToast(`Não foi possível criar o link. ${failureText(error)}`, { type: 'error', persistent: true });
+    }
+  });
+}
+
+async function copyLinkAgain() {
+  const input = $('temporaryLinkUrl');
+  try {
+    await navigator.clipboard.writeText(input.value);
+    showToast('Link copiado.', { type: 'success' });
+  } catch {
+    input.focus();
+    input.select();
+    showToast('Não deu para copiar sozinho. O link está selecionado: use Ctrl+C.');
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   HISTÓRICO
+   ══════════════════════════════════════════════════════════════════════════ */
+const records = new Map();         // id (string) → registro
+const pendingDeletes = new Map();  // id → { record, timer, sending, link }
+let latestTimestamp = null;
+let pollInterval = null;
+let historyLoad = 'loading';       // 'loading' | 'ok' | 'error'
+const POLL_MS = 5000;
+
+function relativeTime(iso) {
+  const date = new Date(iso);
+  const diff = Date.now() - date.getTime();
+  if (Number.isNaN(diff)) return '';
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return 'agora';
+  if (minutes < 60) return `há ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `há ${hours} h`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'ontem';
+  if (days < 7) return `há ${days} dias`;
+  return `em ${date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' })}`;
+}
+
+function fullDate(iso) {
+  return new Date(iso).toLocaleString('pt-BR', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function refreshRelativeTimes() {
+  document.querySelectorAll('#historyList time[data-time]').forEach(el => {
+    el.textContent = relativeTime(el.dataset.time).replace(/^em /, '');
+  });
+}
+
+function getHistorySearchText(record) {
+  const extras = normalizeExtraNetworks(record.extraNetworks).map(n => n.ssid);
+  return [record.ssid, record.ssid5g, record.contract, ...extras].filter(Boolean).join(' ').toLowerCase();
+}
+
+function historyItemEl(id) {
+  return document.querySelector(`#historyList .history-item[data-id="${CSS.escape(id)}"]`);
+}
+
+function createHistoryItem(record) {
+  const id = String(record.id);
+  const count = 1 + normalizeExtraNetworks(record.extraNetworks).length;
+  const metaParts = [];
+  if (record.contract) metaParts.push(`Contrato ${record.contract}`);
+  metaParts.push(SECURITY_LABELS[record.security] || record.security);
+  if (count > 1) metaParts.push(`${count} redes`);
+  if (record.hidden) metaParts.push('Oculta');
+
+  const item = document.createElement('div');
+  item.className = 'history-item';
+  item.dataset.id = id;
+  item.dataset.search = getHistorySearchText(record);
+  item.dataset.createdAt = record.createdAt;
+  item.innerHTML = `
+    <button type="button" class="history-open" title="Abrir na prévia">
+      <span class="history-ssid"></span>
+      <span class="history-meta"><span class="history-meta-text"></span> · <time></time></span>
+    </button>
+    <span class="history-tag" hidden></span>
+    <div class="history-actions">
+      <button type="button" class="history-edit">Editar</button>
+      <div class="menu-wrap">
+        <button type="button" class="history-more" aria-haspopup="menu" aria-expanded="false" aria-controls="historyMenu-${escapeHtml(id)}">${ICONS.more}</button>
+        <div class="menu menu-right" id="historyMenu-${escapeHtml(id)}" role="menu" hidden>
+          <button type="button" role="menuitem" data-action="template">Usar como base para nova rede</button>
+          <button type="button" role="menuitem" data-action="delete" class="menu-danger">Excluir</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  item.querySelector('.history-ssid').textContent = record.ssid;
+  item.querySelector('.history-meta-text').textContent = metaParts.join(' · ');
+  const time = item.querySelector('time');
+  time.dateTime = record.createdAt;
+  time.dataset.time = record.createdAt;
+  time.title = fullDate(record.createdAt);
+  time.textContent = relativeTime(record.createdAt).replace(/^em /, '');
+  item.querySelector('.history-edit').setAttribute('aria-label', `Editar ${record.ssid}`);
+  const more = item.querySelector('.history-more');
+  more.setAttribute('aria-label', `Mais ações para ${record.ssid}`);
+
+  item.querySelector('.history-open').addEventListener('click', () => loadRecord(records.get(id) || record, 'saved'));
+  item.querySelector('.history-edit').addEventListener('click', () => loadRecord(records.get(id) || record, 'edit'));
+  bindMenu(more, item.querySelector('.menu'), menuItem => {
+    closeMenu();
+    const current = records.get(id) || record;
+    if (menuItem.dataset.action === 'template') loadRecord(current, 'template');
+    else if (menuItem.dataset.action === 'delete') deleteRecord(id);
+  });
+
+  return item;
+}
+
+/** Insere o item mantendo a ordem do mais novo para o mais antigo. */
+function insertHistoryItem(item) {
+  const list = $('historyList');
+  const createdAt = new Date(item.dataset.createdAt).getTime();
+  const after = [...list.querySelectorAll('.history-item')]
+    .find(el => new Date(el.dataset.createdAt).getTime() < createdAt);
+  if (after) list.insertBefore(item, after);
+  else list.appendChild(item);
+}
+
+function upsertRecord(record) {
+  const id = String(record.id);
+  records.set(id, record);
+  const fresh = createHistoryItem(record);
+  const existing = historyItemEl(id);
+  if (existing) existing.replaceWith(fresh);
+  else {
+    fresh.classList.add('is-new');
+    insertHistoryItem(fresh);
+  }
+  if (session.linkedId === id) session.record = record;
+  afterHistoryChange();
+}
+
+function addRecordsFromServer(list) {
+  list.forEach(record => {
+    const id = String(record.id);
+    if (records.has(id) || pendingDeletes.has(id)) return;
+    records.set(id, record);
+    const item = createHistoryItem(record);
+    if (historyLoad === 'ok') item.classList.add('is-new');
+    insertHistoryItem(item);
+  });
+  afterHistoryChange();
+}
+
+function updateHistoryMarks() {
+  document.querySelectorAll('#historyList .history-item').forEach(item => {
+    const linked = item.dataset.id === session.linkedId;
+    item.classList.toggle('is-linked', linked);
+    const tag = item.querySelector('.history-tag');
+    tag.hidden = !linked;
+    tag.textContent = linked ? (session.mode === 'edit' ? 'Editando' : 'No formulário') : '';
+    const open = item.querySelector('.history-open');
+    if (linked) open.setAttribute('aria-current', 'true');
+    else open.removeAttribute('aria-current');
+  });
+}
+
+function setHistoryPlaceholder(kind) {
+  const list = $('historyList');
+  const old = $('historyPlaceholder');
+  if (old) old.remove();
+  if (!kind) return;
+
+  const box = document.createElement('div');
+  box.id = 'historyPlaceholder';
+  box.className = `history-empty${kind === 'error' ? ' is-error' : ''}`;
+  if (kind === 'error') {
+    box.innerHTML = `${ICONS.offline}<p>Não foi possível carregar o histórico.</p><button type="button" class="btn-small" id="historyRetry">Tentar de novo</button>`;
+    box.querySelector('#historyRetry').addEventListener('click', async e => {
+      await withButtonLoading(e.currentTarget, 'Carregando…', fetchHistory);
+    });
+  } else if (kind === 'search') {
+    const q = $('historySearch').value.trim();
+    box.innerHTML = `${ICONS.search}<p></p><button type="button" class="btn-small" id="historySearchReset">Limpar busca</button>`;
+    box.querySelector('p').textContent = `Nenhuma rede com “${q}” no nome ou contrato.`;
+    box.querySelector('#historySearchReset').addEventListener('click', () => clearSearch());
+  } else {
+    box.innerHTML = `${ICONS.history}<p>Nenhuma rede salva ainda.</p><p class="history-empty-sub">As redes que você salvar aparecem aqui.</p>`;
+  }
+  list.appendChild(box);
+}
+
+function applyHistoryFilter() {
+  const input = $('historySearch');
+  const q = input.value.trim().toLowerCase();
+  const items = [...document.querySelectorAll('#historyList .history-item')];
+  let visible = 0;
+  items.forEach(item => {
+    const show = !q || item.dataset.search.includes(q);
+    item.hidden = !show;
+    if (show) visible++;
+  });
+
+  $('historySearchClear').hidden = !input.value;
+  const results = $('historyResults');
+  results.textContent = q && items.length ? `${visible} de ${items.length} ${plural(items.length, 'rede', 'redes')}` : '';
+  results.hidden = !results.textContent;
+
+  if (historyLoad === 'loading') return;
+  if (historyLoad === 'error' && !items.length) setHistoryPlaceholder('error');
+  else if (!items.length) setHistoryPlaceholder('empty');
+  else if (q && !visible) setHistoryPlaceholder('search');
+  else setHistoryPlaceholder(null);
+}
+
+function clearSearch() {
+  const input = $('historySearch');
+  input.value = '';
+  applyHistoryFilter();
+  input.focus();
+}
+
+function afterHistoryChange() {
+  $('historyCount').textContent = String(records.size);
+  applyHistoryFilter();
+  updateHistoryMarks();
+}
+
+/* ── Exclusão com desfazer ─────────────────────────────────────────────── */
+function deleteRecord(id) {
+  const record = records.get(id);
+  const item = historyItemEl(id);
+  if (!record || !item) return;
+
+  const visibleSiblings = el => {
+    let next = el;
+    while ((next = next.nextElementSibling)) if (next.matches('.history-item:not([hidden])')) return next;
+    let prev = el;
+    while ((prev = prev.previousElementSibling)) if (prev.matches('.history-item:not([hidden])')) return prev;
+    return null;
+  };
+  const neighbor = visibleSiblings(item);
+
+  item.remove();
+  records.delete(id);
+
+  let link = null;
+  if (session.linkedId === id) {
+    link = { mode: session.mode === 'edit' ? 'saved' : session.mode, baseline: session.baseline };
+    unlinkForm();
+  }
+
+  const pending = { record, link, sending: false, timer: setTimeout(() => commitDelete(id), UNDO_MS) };
+  pendingDeletes.set(id, pending);
+  afterHistoryChange();
+  (neighbor ? neighbor.querySelector('.history-open') : $('historySearch')).focus();
+
+  showToast(`“${record.ssid}” excluída.`, {
+    duration: UNDO_MS,
+    action: { label: 'Desfazer', onClick: () => undoDelete(id) },
+  });
+}
+
+function restoreDeleted(pending) {
+  upsertRecord(pending.record);
+  if (pending.link && !session.linkedId && fingerprint() === pending.link.baseline) {
+    linkForm(pending.record, pending.link.mode, pending.link.baseline);
+  }
+}
+
+function undoDelete(id) {
+  const pending = pendingDeletes.get(id);
+  if (!pending || pending.sending) return;
+  clearTimeout(pending.timer);
+  pendingDeletes.delete(id);
+  restoreDeleted(pending);
+  showToast(`“${pending.record.ssid}” voltou para o histórico.`);
+}
+
+async function commitDelete(id) {
+  const pending = pendingDeletes.get(id);
+  if (!pending) return;
+  pending.sending = true;
+  pending.timer = null;
+  try {
+    const res = await fetch(`/api/networks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) {
+      const data = await res.json().catch(() => null);
+      throw new Error(serverMessage(data, res.status));
+    }
+    pendingDeletes.delete(id);
+  } catch (error) {
+    pendingDeletes.delete(id);
+    restoreDeleted(pending);
+    showToast(`Não foi possível excluir “${pending.record.ssid}”. ${failureText(error)}`, { type: 'error', persistent: true });
+  }
+}
+
+/* Ao fechar a página, envia as exclusões que ainda esperavam o "Desfazer". */
+window.addEventListener('pagehide', () => {
+  pendingDeletes.forEach((pending, id) => {
+    if (pending.sending) return;
+    clearTimeout(pending.timer);
+    pending.sending = true;
+    fetch(`/api/networks/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+  });
+});
+
+/* ── Busca e atualização periódica ─────────────────────────────────────── */
+function setSyncStatus(status, text) {
+  const dot = document.querySelector('.sync-dot');
+  if (dot) dot.className = `sync-dot ${status}`;
+  $('syncText').textContent = text;
 }
 
 async function fetchHistory() {
@@ -1325,69 +2238,37 @@ async function fetchHistory() {
     const url = latestTimestamp
       ? `/api/networks?since=${encodeURIComponent(latestTimestamp)}`
       : '/api/networks?limit=50';
-
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
     const { networks } = await res.json();
+    if (!Array.isArray(networks)) throw new Error('Resposta inesperada.');
 
-    /* Remove skeleton na primeira resposta */
-    if (!initialFetchDone) {
-      initialFetchDone = true;
-      removeSkeleton();
-    }
+    const skeleton = $('historySkeleton');
+    if (skeleton) skeleton.remove();
 
-    /* Filtra duplicatas (pode acontecer em race conditions) */
-    const fresh = networks.filter(n => !knownIds.has(n.id));
-
-    if (fresh.length > 0) {
-      if (!latestTimestamp) {
-        /* Carga inicial — renderiza em ordem (mais recentes primeiro) */
-        fresh.forEach(n => knownIds.add(n.id));
-        renderInitialHistory(fresh);
-      } else {
-        prependToHistory(fresh);
-      }
-
-      /* Atualiza timestamp para o registro mais recente */
-      const newest = fresh.reduce(
-        (a, b) => (a.createdAt > b.createdAt ? a : b),
-        fresh[0]
-      );
-      if (!latestTimestamp || newest.createdAt > latestTimestamp) {
-        latestTimestamp = newest.createdAt;
-      }
-    } else if (!latestTimestamp) {
-      /* Nenhum item no banco — mostra estado vazio */
-      checkEmptyHistory();
-    }
-
+    addRecordsFromServer(networks);
+    historyLoad = 'ok';
+    networks.forEach(n => {
+      if (!latestTimestamp || n.createdAt > latestTimestamp) latestTimestamp = n.createdAt;
+    });
+    applyHistoryFilter();
     setSyncStatus('ok', 'Sincronizado');
   } catch (e) {
-    console.error('Polling error:', e);
-    /* Remove skeleton mesmo em erro para não ficar pulsando infinitamente */
-    if (!initialFetchDone) {
-      initialFetchDone = true;
-      removeSkeleton();
-      checkEmptyHistory();
-    }
+    console.error('Erro ao buscar histórico:', e);
+    const skeleton = $('historySkeleton');
+    if (skeleton) skeleton.remove();
+    if (historyLoad !== 'ok') historyLoad = 'error';
+    applyHistoryFilter();
     setSyncStatus('error', 'Sem conexão');
   }
 }
 
-function setSyncStatus(status, text) {
-  const dot  = document.querySelector('.sync-dot');
-  const span = document.getElementById('syncText');
-  if (dot)  { dot.className = 'sync-dot ' + status; }
-  if (span) { span.textContent = text; }
-}
-
 function startPolling() {
+  clearInterval(pollInterval);
   fetchHistory();
   pollInterval = setInterval(fetchHistory, POLL_MS);
 }
 
-/* Pausa polling quando a aba está oculta */
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearInterval(pollInterval);
@@ -1397,279 +2278,317 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-function renderInitialHistory(networks) {
-  const list    = document.getElementById('historyList');
-  const emptyEl = document.getElementById('historyEmpty');
-  if (networks.length > 0 && emptyEl) emptyEl.remove();
+/* ══════════════════════════════════════════════════════════════════════════
+   LAYOUT: GAVETA DO HISTÓRICO E ABAS DO CELULAR
+   ══════════════════════════════════════════════════════════════════════════ */
+let drawerOpen = false;
 
-  networks.forEach(n => {
-    list.appendChild(createHistoryItem(n));
-  });
+function openHistoryDrawer() {
+  if (!isDrawerMode()) return;
+  drawerOpen = true;
+  document.body.classList.add('drawer-open');
+  $('historyPanel').inert = false;
+  $('drawerBackdrop').hidden = false;
+  $('historyToggle').setAttribute('aria-expanded', 'true');
+  requestAnimationFrame(() => $('historySearch').focus({ preventScroll: true }));
 }
 
-function prependToHistory(networks) {
-  const list    = document.getElementById('historyList');
-  const emptyEl = document.getElementById('historyEmpty');
-  if (emptyEl) emptyEl.remove();
-
-  /* Mais recentes primeiro — inverte pra inserir no topo na ordem certa */
-  const sorted = [...networks].sort((a, b) =>
-    new Date(b.createdAt) - new Date(a.createdAt)
-  );
-
-  sorted.forEach(n => {
-    if (knownIds.has(n.id)) return;
-    knownIds.add(n.id);
-
-    const el = createHistoryItem(n);
-    el.style.animation = 'fadeSlideIn 0.3s ease';
-    list.prepend(el);
-  });
+function closeHistoryDrawer({ returnFocus = true } = {}) {
+  if (!drawerOpen) return;
+  drawerOpen = false;
+  document.body.classList.remove('drawer-open');
+  $('drawerBackdrop').hidden = true;
+  $('historyToggle').setAttribute('aria-expanded', 'false');
+  if (isDrawerMode()) $('historyPanel').inert = true;
+  if (returnFocus) $('historyToggle').focus();
 }
 
-function getSavedNetworkCount(network) {
-  const extras = normalizeExtraNetworks(network.extraNetworks);
-  return 1 + extras.length;
+function setMobileTab(tab) {
+  document.body.dataset.tab = tab;
+  document.querySelectorAll('.mobile-tabs button').forEach(b => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle('is-active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  if (isMobile()) window.scrollTo({ top: 0 });
+  if (tab === 'preview') schedulePreview(true);
 }
 
-function getHistorySearchText(network) {
-  const extras = normalizeExtraNetworks(network.extraNetworks).map(n => n.ssid);
-  return [network.ssid, network.ssid5g, ...extras].filter(Boolean).join(' ').toLowerCase();
+function syncLayoutMode() {
+  const panel = $('historyPanel');
+  if (isDrawerMode()) {
+    panel.inert = !drawerOpen;
+  } else {
+    drawerOpen = false;
+    document.body.classList.remove('drawer-open');
+    $('drawerBackdrop').hidden = true;
+    $('historyToggle').setAttribute('aria-expanded', 'false');
+    panel.inert = false;
+  }
+  schedulePreview(true);
 }
 
-function createHistoryItem(network) {
-  const secLabels = { WPA: 'WPA', WEP: 'WEP', nopass: 'Aberta', 'WPA2-EAP': 'Enterprise' };
-  const date = new Date(network.createdAt);
-  const timeStr = date.toLocaleString('pt-BR', {
-    day: '2-digit', month: '2-digit', year: '2-digit',
-    hour: '2-digit', minute: '2-digit',
+window.wifiApp = { setMobileTab, openHistoryDrawer, closeHistoryDrawer, isDrawerMode, isMobile };
+
+/* ══════════════════════════════════════════════════════════════════════════
+   LIGAÇÃO DOS EVENTOS
+   ══════════════════════════════════════════════════════════════════════════ */
+function setupForm() {
+  const form = $('wifiForm');
+
+  TEXT_FIELDS.forEach(id => {
+    $(id).addEventListener('input', e => {
+      state[id] = e.target.value;
+      if (id === 'ssid' || id === 'ssid5g') updateCounter(id);
+      onStateChange();
+    });
   });
 
-  const div = document.createElement('div');
-  div.className = 'history-item';
-  div.dataset.id = network.id;
-  div.dataset.ssid = getHistorySearchText(network);
-  div.dataset.contract = (network.contract || '').toLowerCase();
-  const networkCount = getSavedNetworkCount(network);
-
-  const contractHtml = network.contract
-    ? `<span class="history-contract">${escapeHtml(network.contract)}</span>`
-    : '';
-
-  div.innerHTML = `
-    <div class="history-item-info">
-      <strong class="history-ssid">${escapeHtml(network.ssid)}</strong>
-      ${contractHtml}
-      <span class="history-meta">
-        ${secLabels[network.security] || network.security}
-        ${network.hidden ? ' &middot; Oculta' : ''}
-        ${networkCount > 1 ? ` &middot; ${networkCount} redes` : ''}
-        &middot; ${timeStr}
-      </span>
-    </div>
-    <div class="history-item-actions">
-      <button class="history-action-btn load" title="Carregar no formulário">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-             stroke-linejoin="round">
-          <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-        </svg>
-      </button>
-      <button class="history-action-btn edit" title="Editar">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-             stroke-linejoin="round">
-          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-        </svg>
-      </button>
-      <button class="history-action-btn delete" title="Excluir">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-             stroke-linejoin="round">
-          <polyline points="3 6 5 6 21 6"/>
-          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-        </svg>
-      </button>
-    </div>
-  `;
-
-  /* Carregar no formulário (sem entrar em modo de edição) */
-  div.querySelector('.load').addEventListener('click', () => {
-    loadNetworkIntoForm(network, false);
-  });
-
-  /* Editar */
-  div.querySelector('.edit').addEventListener('click', () => {
-    loadNetworkIntoForm(network, true);
-  });
-
-  /* Excluir */
-  div.querySelector('.delete').addEventListener('click', async () => {
-    if (!confirm(`Excluir "${network.ssid}"?`)) return;
-    try {
-      await fetch(`/api/networks/${network.id}`, { method: 'DELETE' });
-      if (editingId === network.id) exitEditMode();
-      div.remove();
-      knownIds.delete(network.id);
-      checkEmptyHistory();
-    } catch (e) {
-      console.error('Erro ao excluir:', e);
+  /* Erro só depois que o usuário sai de um campo preenchido */
+  form.addEventListener('focusout', e => {
+    const input = e.target;
+    if (!(input instanceof HTMLInputElement) || !input.id) return;
+    if (!validatedFieldIds().includes(input.id)) return;
+    if (input.value.trim() !== '') {
+      touched.add(input.id);
+      refreshFieldErrors();
     }
   });
 
-  return div;
-}
-
-function loadNetworkIntoForm(network, enterEditMode = false) {
-  /* Atualiza state */
-  state.ssid              = network.ssid;
-  state.ssid5g            = network.ssid5g || '';
-  state.dualBand          = network.dualBand !== false;
-  state.password          = network.password || '';
-  state.securityType      = network.security;
-  state.hidden            = network.hidden;
-  state.eapMethod         = network.eapMethod || 'PEAP';
-  state.identity          = network.identity || '';
-  state.eapPassword       = network.eapPassword || '';
-  state.phase2            = network.phase2 || '';
-  state.anonymousIdentity = network.anonymousIdentity || '';
-  state.adminPassword     = network.adminPassword || '';
-  state.contract          = network.contract || '';
-  state.extraNetworks     = normalizeExtraNetworks(network.extraNetworks);
-
-  /* Sincroniza DOM */
-  document.getElementById('ssid').value            = state.ssid;
-  document.getElementById('ssid5g').value          = state.ssid5g;
-  document.getElementById('dualBand').checked      = state.dualBand;
-  document.getElementById('dualBandLabel').textContent = state.dualBand ? 'Ativo' : 'Inativo';
-  document.getElementById('ssid5gGroup').classList.toggle('hidden', state.dualBand);
-  document.getElementById('ssidLabelText').textContent = state.dualBand
-    ? 'Nome da rede (SSID)'
-    : 'Nome da rede 2.4 GHz (SSID)';
-  document.getElementById('ssid').placeholder = state.dualBand ? 'Ex: MinhaRede' : 'Ex: MinhaRede_2.4G';
-  (['ssid', 'ssid5g']).forEach(id => {
-    const counter = document.getElementById(`${id}-counter`);
-    const el      = document.getElementById(id);
-    if (!counter || !el) return;
-    const len = el.value.length;
-    counter.textContent = `${len}/32`;
-    counter.classList.toggle('at-limit', len >= 32);
-  });
-  document.getElementById('password').value        = state.password;
-  document.getElementById('securityType').value    = state.securityType;
-  document.getElementById('hidden').checked        = state.hidden;
-  document.getElementById('hiddenLabel').textContent = state.hidden ? 'Sim' : 'Não';
-  document.getElementById('eapMethod').value       = state.eapMethod;
-  document.getElementById('identity').value        = state.identity;
-  document.getElementById('eapPassword').value     = state.eapPassword;
-  document.getElementById('phase2').value          = state.phase2;
-  document.getElementById('anonymousIdentity').value = state.anonymousIdentity;
-  document.getElementById('adminPassword').value   = state.adminPassword;
-  document.getElementById('contract').value        = state.contract;
-
-  /* Toggle seções de enterprise / password */
-  const isEnterprise = state.securityType === 'WPA2-EAP';
-  const isOpen       = state.securityType === 'nopass';
-  document.getElementById('enterpriseFields').classList.toggle('enterprise-open', isEnterprise);
-  document.getElementById('passwordGroup').classList.toggle('hidden', isOpen);
-  renderExtraNetworksForm();
-
-  /* Modo de edição */
-  if (enterEditMode) {
-    editingId = network.id;
-    const banner = document.getElementById('editModeBanner');
-    banner.classList.remove('hidden');
-    document.getElementById('editModeBannerText').textContent =
-      `Editando: ${network.ssid}`;
-    const btn = document.getElementById('generateBtn');
-    btn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-           stroke-linejoin="round">
-        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-      </svg>
-      Salvar Edição`;
-  }
-
-  /* Renderiza preview imediatamente */
-  updatePreview();
-
-  /* Scroll até o formulário */
-  document.querySelector('.form-column').scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-function exitEditMode() {
-  editingId = null;
-  document.getElementById('editModeBanner').classList.add('hidden');
-  const btn = document.getElementById('generateBtn');
-  btn.innerHTML = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-         fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-         stroke-linejoin="round">
-      <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
-      <rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>
-    </svg>
-    Gerar QR Wi-Fi`;
-}
-
-function updateHistoryItem(network) {
-  const div = document.querySelector(`.history-item[data-id="${network.id}"]`);
-  if (!div) return;
-
-  const secLabels = { WPA: 'WPA', WEP: 'WEP', nopass: 'Aberta', 'WPA2-EAP': 'Enterprise' };
-  const date    = new Date(network.createdAt);
-  const timeStr = date.toLocaleString('pt-BR', {
-    day: '2-digit', month: '2-digit', year: '2-digit',
-    hour: '2-digit', minute: '2-digit',
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    if ($('saveBtn').dataset.state === 'clean') {
+      showToast(session.mode === 'edit' ? 'Nada foi alterado ainda.' : 'Já está salvo no histórico.');
+      return;
+    }
+    save();
   });
 
-  div.dataset.ssid     = getHistorySearchText(network);
-  div.dataset.contract = (network.contract || '').toLowerCase();
-  const networkCount = getSavedNetworkCount(network);
+  $('saveAsNewBtn').addEventListener('click', () => save({ asNew: true }));
+  $('clearBtn').addEventListener('click', clearForm);
+  $('exitEditBtn').addEventListener('click', exitEdit);
 
-  const contractHtml = network.contract
-    ? `<span class="history-contract">${escapeHtml(network.contract)}</span>`
-    : '';
+  $('securityType').addEventListener('change', e => {
+    state.securityType = e.target.value;
+    updateVisibility();
+    renderExtraNetworksForm();
+    onStateChange();
+  });
 
-  div.querySelector('.history-item-info').innerHTML = `
-    <strong class="history-ssid">${escapeHtml(network.ssid)}</strong>
-    ${contractHtml}
-    <span class="history-meta">
-      ${secLabels[network.security] || network.security}
-      ${network.hidden ? ' &middot; Oculta' : ''}
-      ${networkCount > 1 ? ` &middot; ${networkCount} redes` : ''}
-      &middot; ${timeStr}
-    </span>
-  `;
+  $('eapMethod').addEventListener('change', e => {
+    state.eapMethod = e.target.value;
+    onStateChange();
+  });
 
-  /* Atualiza os dados do closure nos botões — recria o item para simplificar */
-  const newDiv = createHistoryItem(network);
-  div.replaceWith(newDiv);
+  $('hidden').addEventListener('change', e => {
+    state.hidden = e.target.checked;
+    updateVisibility();
+    onStateChange();
+  });
+
+  document.querySelectorAll('input[name="bandMode"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      state.dualBand = radio.value === 'same';
+      updateVisibility();
+      onStateChange();
+      if (!state.dualBand) $('ssid5g').focus();
+    });
+  });
+
+  $('togglePassword').addEventListener('click', () => {
+    const pw = $('password');
+    pw.type = pw.type === 'password' ? 'text' : 'password';
+    const isOpen = pw.type === 'text';
+    const label = isOpen ? 'Ocultar senha' : 'Mostrar senha';
+    const btn = $('togglePassword');
+    btn.classList.toggle('is-open', isOpen);
+    btn.setAttribute('aria-pressed', String(isOpen));
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+  });
+
+  /* Redes adicionais (delegação: a lista é recriada) */
+  $('addExtraNetworkBtn').addEventListener('click', addExtraNetwork);
+  const extraList = $('extraNetworksList');
+  extraList.addEventListener('input', e => {
+    const input = e.target.closest('[data-extra-field]');
+    if (!input) return;
+    const index = Number(input.dataset.extraIndex);
+    if (!state.extraNetworks[index]) return;
+    state.extraNetworks[index][input.dataset.extraField] = input.value;
+    if (input.dataset.extraField === 'ssid') updateCounter(input.id);
+    onStateChange();
+  });
+  extraList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-remove-extra]');
+    if (btn) removeExtraNetwork(Number(btn.dataset.removeExtra));
+  });
+
+  /* Botões (i) de ajuda */
+  document.querySelectorAll('.info-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const panel = $(btn.getAttribute('aria-controls'));
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+    });
+  });
 }
 
-function checkEmptyHistory() {
-  const list = document.getElementById('historyList');
-  if (list.querySelectorAll('.history-item').length === 0 && !document.getElementById('historyEmpty')) {
-    const p = document.createElement('p');
-    p.className = 'history-empty';
-    p.id = 'historyEmpty';
-    p.innerHTML = `<svg class="empty-icon" xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Nenhuma rede salva ainda.`;
-    list.appendChild(p);
-  }
+function setupOutputs() {
+  /* Abas da prévia */
+  const tabs = $('previewTabs');
+  tabs.addEventListener('click', e => {
+    const tab = e.target.closest('[role="tab"]');
+    if (tab) selectPreviewTab(tab.dataset.key);
+  });
+  tabs.addEventListener('keydown', e => {
+    const all = [...tabs.querySelectorAll('[role="tab"]')];
+    const index = all.indexOf(document.activeElement);
+    if (index < 0) return;
+    let next = null;
+    if (e.key === 'ArrowRight') next = all[(index + 1) % all.length];
+    else if (e.key === 'ArrowLeft') next = all[(index - 1 + all.length) % all.length];
+    else if (e.key === 'Home') next = all[0];
+    else if (e.key === 'End') next = all[all.length - 1];
+    if (next) {
+      e.preventDefault();
+      selectPreviewTab(next.dataset.key, { focus: true });
+    }
+  });
+
+  /* Zoom */
+  $('previewZoomBtn').addEventListener('click', openZoom);
+  const zoom = $('zoomDialog');
+  $('zoomClose').addEventListener('click', () => zoom.close());
+  zoom.addEventListener('click', e => { if (e.target === zoom) zoom.close(); });
+
+  /* Saídas */
+  $('printBtn').addEventListener('click', printCards);
+  $('savePdfBtn').addEventListener('click', savePdf);
+  $('temporaryLinkBtn').addEventListener('click', makeTemporaryLink);
+  $('copyTemporaryLink').addEventListener('click', copyLinkAgain);
+  bindMenu($('imageMenuBtn'), $('imageMenu'), item => {
+    closeMenu();
+    downloadImage(item.dataset.download);
+  });
+
+  /* Opções de impressão */
+  const optionsToggle = $('printOptionsToggle');
+  optionsToggle.addEventListener('click', () => {
+    const open = optionsToggle.getAttribute('aria-expanded') !== 'true';
+    optionsToggle.setAttribute('aria-expanded', String(open));
+    optionsToggle.textContent = open ? 'Pronto' : 'Alterar';
+    $('printOptions').hidden = !open;
+  });
+
+  document.querySelectorAll('input[name="printSize"]').forEach(r => {
+    r.addEventListener('change', () => {
+      if (!r.checked) return;
+      printOptions.size = r.value;
+      onPrintOptionsChange();
+    });
+  });
+  document.querySelectorAll('input[name="printOrientation"]').forEach(r => {
+    r.addEventListener('change', () => {
+      if (!r.checked) return;
+      printOptions.orientation = r.value;
+      onPrintOptionsChange();
+    });
+  });
+
+  const customW = $('printCustomW');
+  const customH = $('printCustomH');
+  customW.addEventListener('input', () => {
+    const w = parseFloat(customW.value);
+    if (!(w > 0)) return;
+    const h = w / getComboAspectRatio();
+    customH.value = h.toFixed(1);
+    printOptions.customW = Math.min(20, Math.max(1, w));
+    printOptions.customH = Math.min(28, Math.max(1, h));
+    savePrintOptions();
+    updatePrintSummary();
+    updateLinkStaleness();
+  });
+  customH.addEventListener('input', () => {
+    const h = parseFloat(customH.value);
+    if (!(h > 0)) return;
+    const w = h * getComboAspectRatio();
+    customW.value = w.toFixed(1);
+    printOptions.customH = Math.min(28, Math.max(1, h));
+    printOptions.customW = Math.min(20, Math.max(1, w));
+    savePrintOptions();
+    updatePrintSummary();
+    updateLinkStaleness();
+  });
+  [customW, customH].forEach(input => input.addEventListener('change', onPrintOptionsChange));
+
+  $('copiesDown').addEventListener('click', () => {
+    if (printOptions.copies > 1) { printOptions.copies--; onPrintOptionsChange(); }
+  });
+  $('copiesUp').addEventListener('click', () => {
+    if (printOptions.copies < 10) { printOptions.copies++; onPrintOptionsChange(); }
+  });
+}
+
+function setupHistory() {
+  const search = $('historySearch');
+  search.addEventListener('input', applyHistoryFilter);
+  $('historySearchClear').addEventListener('click', clearSearch);
+
+  $('historyToggle').addEventListener('click', () => {
+    if (drawerOpen) closeHistoryDrawer();
+    else openHistoryDrawer();
+  });
+  $('historyClose').addEventListener('click', () => closeHistoryDrawer());
+  $('drawerBackdrop').addEventListener('click', () => closeHistoryDrawer());
+
+  document.querySelectorAll('.mobile-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => setMobileTab(btn.dataset.tab));
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !drawerOpen) return;
+    if (document.querySelector('dialog[open]') || activeMenu) return;
+    if (document.getElementById('tutorialOverlay').classList.contains('is-active')) return;
+    closeHistoryDrawer();
+  });
+
+  mqDrawer.addEventListener('change', syncLayoutMode);
+  mqMobile.addEventListener('change', syncLayoutMode);
+  window.addEventListener('resize', () => schedulePreview());
+
+  setInterval(refreshRelativeTimes, 60000);
+}
+
+function setupToast() {
+  $('toastAction').addEventListener('click', () => {
+    const action = toastAction;
+    hideToast();
+    if (action) action.onClick();
+  });
+  $('toastClose').addEventListener('click', hideToast);
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
    INICIALIZAÇÃO
    ══════════════════════════════════════════════════════════════════════════ */
-async function init() {
-  await Promise.all([
-    loadImg('logo', 'assets/logo_espaconet.png'),
-    loadImg('wifi', 'assets/wifi.png'),
-  ]);
+function init() {
+  setupToast();
   setupForm();
-  setupHistorySearch();
+  setupOutputs();
+  setupHistory();
+
+  loadPrintOptions();
+  applyPrintOptionsToForm();
+  applyStateToForm(DEFAULT_STATE);
+  syncLayoutMode();
+  refreshAll();
+  updatePreview();
+
+  loadAssets();
   startPolling();
 }
 

@@ -2,27 +2,37 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Gerador de QR Wi-Fi — EspaçoNet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Fonte do valor das senhas no cartão: diferencia I, l, 1, O e 0 -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@800&display=swap">
   <link rel="stylesheet" href="style.css">
   <link rel="icon" href="favicon.png" type="image/png">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 </head>
-<body>
+<body data-tab="form">
 
-  <header>
+  <header class="app-header">
     <img src="assets/logo_espaconet.png" alt="EspaçoNet Telecom" class="header-logo">
     <div class="header-text">
-      <h1>Gerador de QR Wi-Fi</h1>
+      <h1><span class="title-long">Gerador de </span>QR Wi-Fi</h1>
       <p class="header-subtitle">Ferramenta interna &mdash; EspaçoNet Telecom</p>
     </div>
-    <button id="tutorialBtn" class="tutorial-trigger-btn" type="button" aria-label="Abrir tutorial de uso">
-      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-      Como usar?
-    </button>
+    <div class="header-actions">
+      <button id="historyToggle" class="header-btn history-toggle" type="button" aria-expanded="false" aria-controls="historyPanel">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        Histórico <span class="count-badge" id="historyCount">0</span>
+      </button>
+      <button id="tutorialBtn" class="header-btn tutorial-trigger-btn" type="button">
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span class="btn-text">Como usar?</span>
+      </button>
+    </div>
   </header>
 
-  <!-- ── TUTORIAL OVERLAY ─────────────────────────────────────────────── -->
+  <!-- ── TUTORIAL ─────────────────────────────────────────────────────── -->
   <div id="tutorialOverlay" class="tutorial-overlay" aria-hidden="true">
     <svg id="tutorialSvgMask" class="tutorial-svg-mask" xmlns="http://www.w3.org/2000/svg">
       <defs>
@@ -32,321 +42,388 @@
         </mask>
       </defs>
       <rect width="100%" height="100%" fill="rgba(0,0,0,0.62)" mask="url(#tutorialMask)"/>
+      <rect id="tutorialRing" x="0" y="0" width="0" height="0" rx="12" fill="none" stroke="#E07B00" stroke-width="3"/>
     </svg>
 
-    <div id="tutorialTooltip" class="tutorial-tooltip" role="dialog" aria-modal="true" aria-labelledby="tutorialTitle">
+    <div id="tutorialTooltip" class="tutorial-tooltip" role="dialog" aria-modal="true" aria-labelledby="tutorialTitle" aria-describedby="tutorialDesc">
       <div class="tutorial-header">
-        <span class="tutorial-step-badge" id="tutorialStepBadge">1 / 9</span>
-        <button class="tutorial-skip-btn" id="tutorialSkipBtn" type="button">Pular</button>
+        <span class="tutorial-step-badge" id="tutorialStepBadge"></span>
+        <button class="tutorial-skip-btn" id="tutorialSkipBtn" type="button">Fechar</button>
       </div>
       <h3 class="tutorial-title" id="tutorialTitle"></h3>
       <p class="tutorial-desc" id="tutorialDesc"></p>
       <div class="tutorial-footer">
-        <button class="tutorial-prev-btn" id="tutorialPrevBtn" type="button">&#8592; Anterior</button>
-        <button class="tutorial-next-btn" id="tutorialNextBtn" type="button">Próximo &#8594;</button>
+        <button class="tutorial-prev-btn" id="tutorialPrevBtn" type="button">Voltar</button>
+        <button class="tutorial-next-btn" id="tutorialNextBtn" type="button">Próximo</button>
       </div>
     </div>
   </div>
 
   <main>
-    <!-- ── COLUNA ESQUERDA: FORMULÁRIO ──────────────────────────────── -->
-    <div class="form-column">
+    <!-- ── FORMULÁRIO ───────────────────────────────────────────────── -->
+    <section class="form-column" id="formPanel" aria-label="Dados da rede">
+
+      <div id="editModeBanner" class="edit-banner" hidden>
+        <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+        <div class="edit-banner-text">
+          <strong id="editBannerTitle">Editando</strong>
+          <span id="editBannerMeta"></span>
+        </div>
+        <button type="button" id="exitEditBtn" class="edit-banner-btn">Sair sem salvar</button>
+      </div>
+
       <form id="wifiForm" novalidate autocomplete="off">
 
-        <div class="form-group">
-          <label for="ssid"><span id="ssidLabelText">Nome da rede (SSID)</span> <span class="required">*</span></label>
-          <input type="text" id="ssid" placeholder="Ex: MinhaRede" maxlength="32">
-          <span class="char-counter" id="ssid-counter">0/32</span>
-          <span class="error-msg" id="ssid-error"></span>
-        </div>
-
-        <div class="form-group">
-          <label>Dual Band</label>
-          <div class="toggle-group">
-            <label class="toggle" aria-label="Dual Band">
-              <input type="checkbox" id="dualBand" checked>
-              <span class="toggle-slider"></span>
-            </label>
-            <span id="dualBandLabel" class="toggle-label">Ativo</span>
+        <fieldset class="form-section">
+          <legend class="section-title">Cliente</legend>
+          <div class="form-group">
+            <label for="contract">Contrato <span class="optional">(opcional)</span></label>
+            <input type="text" id="contract" placeholder="Ex: 12345" maxlength="128">
           </div>
-        </div>
+        </fieldset>
 
-        <div class="form-group hidden" id="ssid5gGroup">
-          <label for="ssid5g">Nome da rede 5 GHz (SSID) <span class="required">*</span></label>
-          <input type="text" id="ssid5g" placeholder="Ex: MinhaRede_5G" maxlength="32">
-          <span class="char-counter" id="ssid5g-counter">0/32</span>
-          <span class="error-msg" id="ssid5g-error"></span>
-        </div>
+        <fieldset class="form-section">
+          <legend class="section-title">Rede principal</legend>
 
-        <div class="additional-networks-section" id="extraNetworksSection">
-          <div class="section-title">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-            Redes adicionais
+          <div id="networkBasics" class="tutorial-block">
+            <div class="form-group">
+              <label for="ssid"><span id="ssidLabelText">Nome da rede (SSID)</span> <span class="required" aria-hidden="true">*</span></label>
+              <input type="text" id="ssid" placeholder="Ex: MinhaRede" maxlength="32" aria-required="true" aria-describedby="ssid-error ssid-counter">
+              <div class="field-meta">
+                <span class="error-msg" id="ssid-error"></span>
+                <span class="char-counter" id="ssid-counter">0/32</span>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div class="label-row">
+                <span class="label" id="bandModeLabel">Nomes das bandas</span>
+                <button type="button" class="info-btn" aria-expanded="false" aria-controls="bandModeInfo" aria-label="Sobre os nomes das bandas">i</button>
+              </div>
+              <p class="info-text" id="bandModeInfo" hidden>Se o roteador usa o mesmo nome (SSID) em 2.4 GHz e 5 GHz, escolha Mesmo nome. Se cada banda tem nome próprio, escolha Nomes separados: o sistema gera um QR para cada banda e um cartão com os dois nomes.</p>
+              <div class="segmented" role="radiogroup" aria-labelledby="bandModeLabel">
+                <label class="segmented-opt"><input type="radio" name="bandMode" value="same" checked><span>Mesmo nome em 2.4 e 5 GHz</span></label>
+                <label class="segmented-opt"><input type="radio" name="bandMode" value="split"><span>Nomes separados</span></label>
+              </div>
+              <p class="field-hint" id="bandModeHint">Um QR e um cartão para as duas bandas.</p>
+            </div>
+
+            <div class="form-group" id="ssid5gGroup" hidden>
+              <label for="ssid5g">Nome da rede 5 GHz (SSID) <span class="required" aria-hidden="true">*</span></label>
+              <input type="text" id="ssid5g" placeholder="Ex: MinhaRede_5G" maxlength="32" aria-required="true" aria-describedby="ssid5g-error ssid5g-counter">
+              <div class="field-meta">
+                <span class="error-msg" id="ssid5g-error"></span>
+                <span class="char-counter" id="ssid5g-counter">0/32</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="securityBasics" class="tutorial-block">
+            <div class="form-group">
+              <label for="securityType">Tipo de segurança</label>
+              <select id="securityType">
+                <option value="WPA">WPA (Personal) — WPA/WPA2/WPA3</option>
+                <option value="WEP">WEP</option>
+                <option value="nopass">Aberta (sem senha)</option>
+                <option value="WPA2-EAP">WPA2-EAP (Enterprise)</option>
+              </select>
+            </div>
+
+            <div class="form-group" id="passwordGroup">
+              <label for="password">Senha <span class="required" aria-hidden="true">*</span></label>
+              <div class="password-input-wrapper">
+                <input type="text" id="password" placeholder="Senha da rede Wi-Fi" minlength="8" maxlength="128" aria-required="true" aria-describedby="password-error password-warn">
+                <button type="button" id="togglePassword" class="is-open" title="Ocultar senha" aria-label="Ocultar senha" aria-pressed="true">
+                  <svg id="eyeIcon" class="eye-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path class="eye-outline" d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                    <circle class="eye-pupil" cx="12" cy="12" r="3"/>
+                    <path class="eye-lid" d="M4 12c2.4-2.2 5.1-3.3 8-3.3s5.6 1.1 8 3.3"/>
+                  </svg>
+                </button>
+              </div>
+              <span class="error-msg" id="password-error"></span>
+              <p class="field-warn" id="password-warn" hidden></p>
+            </div>
+
+            <div class="form-group">
+              <label class="toggle-row" for="hidden">
+                <span class="toggle"><input type="checkbox" id="hidden" role="switch"><span class="toggle-slider" aria-hidden="true"></span></span>
+                <span class="toggle-text">Rede oculta</span>
+                <span id="hiddenLabel" class="toggle-label" aria-hidden="true">Não</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Campos Enterprise -->
+          <div id="enterpriseFields" class="enterprise-section" inert>
+            <div class="section-subtitle">
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              Configurações Enterprise (WPA2-EAP)
+            </div>
+
+            <div class="form-group">
+              <label for="eapMethod">EAP Method</label>
+              <select id="eapMethod">
+                <option value="PEAP">PEAP</option>
+                <option value="TTLS">TTLS</option>
+                <option value="TLS">TLS</option>
+                <option value="PWD">PWD</option>
+                <option value="SIM">SIM</option>
+                <option value="AKA">AKA</option>
+                <option value="AKA'">AKA'</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="identity">Identity (usuário) <span class="required" aria-hidden="true">*</span></label>
+              <input type="text" id="identity" placeholder="usuario@dominio.com" maxlength="128" aria-required="true" aria-describedby="identity-error">
+              <span class="error-msg" id="identity-error"></span>
+            </div>
+
+            <div class="form-group">
+              <label for="eapPassword">Password <span class="required" aria-hidden="true">*</span></label>
+              <input type="password" id="eapPassword" placeholder="Senha Enterprise" maxlength="128" aria-required="true" aria-describedby="eapPassword-error">
+              <span class="error-msg" id="eapPassword-error"></span>
+            </div>
+
+            <div class="form-group">
+              <label for="phase2">Phase 2 <span class="optional">(opcional)</span></label>
+              <input type="text" id="phase2" placeholder="Ex: MSCHAPV2" maxlength="64">
+            </div>
+
+            <div class="form-group">
+              <label for="anonymousIdentity">Anonymous Identity <span class="optional">(opcional)</span></label>
+              <input type="text" id="anonymousIdentity" placeholder="anonymous@dominio.com" maxlength="128">
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend class="section-title">Roteador</legend>
+          <div class="form-group">
+            <div class="label-row">
+              <label for="adminPassword">Senha admin do roteador <span class="optional">(opcional)</span></label>
+              <button type="button" class="info-btn" aria-expanded="false" aria-controls="adminInfo" aria-label="Sobre a senha admin">i</button>
+            </div>
+            <p class="info-text" id="adminInfo" hidden>Aparece no cartão da rede principal, na linha Admin, logo abaixo da senha do Wi-Fi. Não entra no QR code nem nos cartões das redes adicionais.</p>
+            <input type="text" id="adminPassword" placeholder="Aparece no cartão como Admin" maxlength="64" aria-describedby="adminPassword-warn">
+            <p class="field-warn" id="adminPassword-warn" hidden></p>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section extra-section" id="extraNetworksSection">
+          <legend class="visually-hidden">Redes adicionais</legend>
+          <div class="section-head">
+            <span class="section-title" id="extraNetworksTitle" aria-hidden="true">Redes adicionais (0)</span>
+            <button type="button" id="addExtraNetworkBtn" class="btn-small">+ Adicionar · restam 3</button>
           </div>
           <div id="extraNetworksList" class="extra-networks-list"></div>
           <span class="error-msg" id="extraNetworks-error"></span>
-          <button type="button" id="addExtraNetworkBtn" class="btn-secondary add-network-btn">
-            Adicionar nova rede
-          </button>
-          <p class="extra-networks-hint" id="extraNetworksHint">Ate 4 redes por cadastro.</p>
-        </div>
-
-        <div class="form-group">
-          <label for="securityType">Tipo de segurança <span class="required">*</span></label>
-          <select id="securityType">
-            <option value="WPA">WPA (Personal) — WPA/WPA2/WPA3</option>
-            <option value="WEP">WEP</option>
-            <option value="nopass">Aberta (sem senha)</option>
-            <option value="WPA2-EAP">WPA2-EAP (Enterprise)</option>
-          </select>
-        </div>
-
-        <div class="form-group" id="passwordGroup">
-          <label for="password">Senha <span class="required">*</span></label>
-          <div class="password-input-wrapper">
-            <input type="text" id="password" placeholder="Senha da rede Wi-Fi" minlength="8" maxlength="128">
-            <button type="button" id="togglePassword" class="is-open" title="Ocultar senha" aria-label="Ocultar senha" aria-pressed="true">
-              <svg id="eyeIcon" class="eye-icon" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path class="eye-outline" d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                <circle class="eye-pupil" cx="12" cy="12" r="3"/>
-                <path class="eye-lid" d="M4 12c2.4-2.2 5.1-3.3 8-3.3s5.6 1.1 8 3.3"/>
-              </svg>
-            </button>
-          </div>
-          <span class="error-msg" id="password-error"></span>
-        </div>
-
-        <div class="form-group">
-          <label>Rede oculta</label>
-          <div class="toggle-group">
-            <label class="toggle" aria-label="Rede oculta">
-              <input type="checkbox" id="hidden">
-              <span class="toggle-slider"></span>
-            </label>
-            <span id="hiddenLabel" class="toggle-label">Não</span>
-          </div>
-        </div>
-
-        <!-- ── CAMPOS ENTERPRISE ──── -->
-        <div id="enterpriseFields" class="enterprise-section">
-          <div class="section-title">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            Configurações Enterprise (WPA2-EAP)
-          </div>
-
-          <div class="form-group">
-            <label for="eapMethod">EAP Method <span class="required">*</span></label>
-            <select id="eapMethod">
-              <option value="PEAP">PEAP</option>
-              <option value="TTLS">TTLS</option>
-              <option value="TLS">TLS</option>
-              <option value="PWD">PWD</option>
-              <option value="SIM">SIM</option>
-              <option value="AKA">AKA</option>
-              <option value="AKA'">AKA'</option>
-            </select>
-          </div>
-
-          <div class="form-group">
-            <label for="identity">Identity (usuário) <span class="required">*</span></label>
-            <input type="text" id="identity" placeholder="usuario@dominio.com" maxlength="128">
-            <span class="error-msg" id="identity-error"></span>
-          </div>
-
-          <div class="form-group">
-            <label for="eapPassword">Password <span class="required">*</span></label>
-            <input type="password" id="eapPassword" placeholder="Senha Enterprise" maxlength="128">
-            <span class="error-msg" id="eapPassword-error"></span>
-          </div>
-
-          <div class="form-group">
-            <label for="phase2">Phase 2 <span class="optional">(opcional)</span></label>
-            <input type="text" id="phase2" placeholder="Ex: MSCHAPV2" maxlength="64">
-          </div>
-
-          <div class="form-group">
-            <label for="anonymousIdentity">Anonymous Identity <span class="optional">(opcional)</span></label>
-            <input type="text" id="anonymousIdentity" placeholder="anonymous@dominio.com" maxlength="128">
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label for="adminPassword">Senha admin do roteador <span class="optional">(opcional)</span></label>
-          <input type="text" id="adminPassword" placeholder="Aparece no card como &quot;Admin&quot;" maxlength="64">
-        </div>
-
-        <div class="form-group">
-          <label for="contract">Contrato <span class="optional">(opcional)</span></label>
-          <input type="text" id="contract" placeholder="Ex: 12345" maxlength="128">
-        </div>
-
-        <div id="editModeBanner" class="edit-mode-banner hidden">
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-               fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-               stroke-linejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-          </svg>
-          <span id="editModeBannerText">Editando rede</span>
-          <button type="button" id="cancelEditBtn" class="cancel-edit-btn">Cancelar</button>
-        </div>
+          <p class="extra-networks-hint" id="extraNetworksHint"></p>
+        </fieldset>
 
         <div class="form-actions">
-          <button type="button" id="generateBtn" class="btn-generate">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                 stroke-linejoin="round">
-              <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
-              <rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>
-            </svg>
-            Gerar QR Wi-Fi
-          </button>
-          <button type="button" id="clearBtn" class="btn-secondary">Limpar</button>
+          <button type="submit" id="saveBtn" class="btn-generate">Salvar no histórico</button>
+          <button type="button" id="saveAsNewBtn" class="btn-secondary" hidden>Salvar como nova</button>
+          <button type="button" id="clearBtn" class="btn-link" hidden>Limpar formulário</button>
         </div>
 
       </form>
-    </div>
+    </section>
 
-    <!-- ── COLUNA DIREITA: PREVIEW + DOWNLOADS ───────────────────────── -->
-    <div class="preview-column">
+    <!-- ── PRÉVIA E SAÍDAS ──────────────────────────────────────────── -->
+    <section class="preview-column" id="previewPanel" aria-labelledby="previewTitle">
 
       <div class="preview-header">
-        <h2>Preview</h2>
-        <div class="quality-toggle">
-          <span class="quality-label">Qualidade:</span>
-          <label><input type="radio" name="quality" value="normal"> Normal</label>
-          <label><input type="radio" name="quality" value="high" checked> Alta</label>
-        </div>
+        <h2 id="previewTitle">Prévia</h2>
+        <span class="preview-hint">Atualiza enquanto você digita</span>
       </div>
+
+      <div class="preview-tabs" id="previewTabs" role="tablist" aria-label="Redes na prévia" hidden></div>
 
       <div class="preview-container" id="previewContainer">
-        <canvas id="previewCanvas" aria-label="Preview do QR e card Wi-Fi" style="display:none"></canvas>
+        <button type="button" class="preview-zoom" id="previewZoomBtn" hidden>
+          <canvas id="previewCanvas" aria-hidden="true"></canvas>
+          <span class="zoom-hint">Clique para ampliar</span>
+        </button>
         <div id="validationMessage" class="validation-message">
-          <svg class="empty-icon" xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-          Preencha os campos e clique em <strong>Gerar QR Wi-Fi</strong>.
+          <svg class="empty-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+          <div id="validationText">Digite o nome da rede e a senha. O cartão aparece aqui.</div>
         </div>
       </div>
 
-      <div class="download-actions">
-        <button id="downloadCombo" class="btn-primary download-btn" disabled>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Baixar Wi-Fi (.png)
-        </button>
-        <button id="downloadCard" class="btn-secondary-action download-btn" disabled>
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Baixar Card
-        </button>
-        <button id="downloadQR" class="btn-secondary-action download-btn" disabled>
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Baixar QR
-        </button>
-        <button id="savePdfBtn" class="btn-pdf download-btn" disabled>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-          Salvar PDF
-        </button>
-        <button id="printBtn" class="btn-print download-btn" disabled>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      <div class="output-panel">
+        <div class="print-summary">
+          <p><strong>Impressão:</strong> <span id="printSummaryText">Padrão · Deitada · 1 cópia</span></p>
+          <button type="button" id="printOptionsToggle" class="btn-small" aria-expanded="false" aria-controls="printOptions">Alterar</button>
+        </div>
+
+        <div class="print-options" id="printOptions" hidden>
+          <div class="print-row" role="radiogroup" aria-labelledby="printSizeLabel">
+            <span class="print-options-label" id="printSizeLabel">Tamanho</span>
+            <div class="print-size-radios">
+              <label class="print-opt-radio"><input type="radio" name="printSize" value="default" checked><span>Padrão</span></label>
+              <label class="print-opt-radio"><input type="radio" name="printSize" value="full"><span>Folha inteira</span></label>
+              <label class="print-opt-radio"><input type="radio" name="printSize" value="custom"><span>Personalizado</span></label>
+            </div>
+          </div>
+          <div class="print-custom-inputs" id="printCustomInputs" hidden>
+            <div class="print-custom-field">
+              <label for="printCustomW">Largura</label>
+              <div class="print-custom-input-wrap">
+                <input type="number" id="printCustomW" min="1" max="20" step="0.1" value="9.2">
+                <span>cm</span>
+              </div>
+            </div>
+            <span class="print-custom-x" aria-hidden="true">×</span>
+            <div class="print-custom-field">
+              <label for="printCustomH">Altura</label>
+              <div class="print-custom-input-wrap">
+                <input type="number" id="printCustomH" min="1" max="28" step="0.1" value="12.0">
+                <span>cm</span>
+              </div>
+            </div>
+          </div>
+          <div class="print-row" role="radiogroup" aria-labelledby="printOrientationLabel">
+            <span class="print-options-label" id="printOrientationLabel">Orientação</span>
+            <div class="print-size-radios">
+              <label class="print-opt-radio">
+                <input type="radio" name="printOrientation" value="portrait">
+                <svg aria-hidden="true" width="10" height="13" viewBox="0 0 10 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="1" width="8" height="11" rx="1.5"/></svg>
+                <span>Em pé</span>
+              </label>
+              <label class="print-opt-radio">
+                <input type="radio" name="printOrientation" value="landscape" checked>
+                <svg aria-hidden="true" width="13" height="10" viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="1" width="11" height="8" rx="1.5"/></svg>
+                <span>Deitada</span>
+              </label>
+            </div>
+          </div>
+          <div class="print-row">
+            <span class="print-options-label" id="printCopiesLabel">Cópias por folha</span>
+            <div class="print-copies-ctrl">
+              <button class="copies-btn" id="copiesDown" type="button" aria-label="Diminuir cópias">−</button>
+              <span class="copies-num" id="copiesDisplay" aria-live="polite" aria-labelledby="printCopiesLabel copiesDisplay">1</span>
+              <button class="copies-btn" id="copiesUp" type="button" aria-label="Aumentar cópias">+</button>
+              <input type="hidden" id="printCopies" value="1">
+            </div>
+          </div>
+        </div>
+
+        <button id="printBtn" type="button" class="btn-primary output-btn" disabled>
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
           Imprimir
         </button>
-        <button id="temporaryLinkBtn" type="button" class="btn-secondary-action download-btn" disabled>
-          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2"/><path d="M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
-          Link Temporário
-        </button>
-      </div>
-      <div id="temporaryLinkResult" class="temporary-link-result" hidden>
-        <label for="temporaryLinkUrl">Link para compartilhar</label>
-        <input id="temporaryLinkUrl" type="url" readonly>
-        <button id="copyTemporaryLink" class="btn-secondary-action" type="button">Copiar link</button>
-        <a id="openTemporaryLink" target="_blank" rel="noopener noreferrer">Abrir impressão</a>
-        <small id="temporaryLinkExpiry" role="status"></small>
-      </div>
 
-      <!-- ── Opções de tamanho de impressão ── -->
-      <div class="print-options">
-        <span class="print-options-label">Tamanho de impressão</span>
-        <div class="print-size-radios">
-          <label class="print-opt-radio">
-            <input type="radio" name="printSize" value="default" checked>
-            <span>Padrão</span>
-          </label>
-          <label class="print-opt-radio">
-            <input type="radio" name="printSize" value="full">
-            <span>Folha inteira</span>
-          </label>
-          <label class="print-opt-radio">
-            <input type="radio" name="printSize" value="custom">
-            <span>Personalizado</span>
-          </label>
-        </div>
-        <div class="print-extra-row">
-          <span class="print-options-label">Orientação</span>
-          <div class="print-size-radios">
-            <label class="print-opt-radio">
-              <input type="radio" name="printOrientation" value="portrait">
-              <svg width="10" height="13" viewBox="0 0 10 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="1" width="8" height="11" rx="1.5"/></svg>
-              <span>Em pé</span>
-            </label>
-            <label class="print-opt-radio">
-              <input type="radio" name="printOrientation" value="landscape" checked>
-              <svg width="13" height="10" viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="1" width="11" height="8" rx="1.5"/></svg>
-              <span>Deitada</span>
-            </label>
-          </div>
-        </div>
-        <div class="print-extra-row">
-          <span class="print-options-label">Cópias por folha</span>
-          <div class="print-copies-ctrl">
-            <button class="copies-btn" id="copiesDown" type="button">−</button>
-            <span class="copies-num" id="copiesDisplay">1</span>
-            <button class="copies-btn" id="copiesUp" type="button">+</button>
-            <input type="hidden" id="printCopies" value="1">
-          </div>
-        </div>
-        <div class="print-custom-inputs" id="printCustomInputs">
-          <div class="print-custom-field">
-            <label for="printCustomW">Largura</label>
-            <div class="print-custom-input-wrap">
-              <input type="number" id="printCustomW" min="1" max="20" step="0.1" value="9.2">
-              <span>cm</span>
+        <div class="secondary-actions">
+          <button id="savePdfBtn" type="button" class="btn-secondary-action output-btn" disabled>
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            PDF
+          </button>
+          <div class="menu-wrap">
+            <button id="imageMenuBtn" type="button" class="btn-secondary-action output-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="imageMenu" disabled>
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              Imagem
+              <svg class="caret" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="menu" id="imageMenu" role="menu" aria-labelledby="imageMenuBtn" hidden>
+              <button type="button" role="menuitem" data-download="combo">Imagem completa</button>
+              <button type="button" role="menuitem" data-download="card">Só cartão</button>
+              <button type="button" role="menuitem" data-download="qr">Só QR</button>
             </div>
           </div>
-          <span class="print-custom-x">×</span>
-          <div class="print-custom-field">
-            <label for="printCustomH">Altura</label>
-            <div class="print-custom-input-wrap">
-              <input type="number" id="printCustomH" min="1" max="28" step="0.1" value="12.0">
-              <span>cm</span>
-            </div>
+          <button id="temporaryLinkBtn" type="button" class="btn-secondary-action output-btn" disabled>
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2"/><path d="M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
+            Link
+          </button>
+        </div>
+        <p class="output-note">Imprimir, PDF e Link usam as opções de impressão acima.</p>
+
+        <div id="temporaryLinkResult" class="temporary-link-result" hidden>
+          <p class="link-status">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            <strong id="temporaryLinkStatus">Link copiado</strong>
+            <span id="temporaryLinkExpiry"></span>
+          </p>
+          <p class="link-note" id="temporaryLinkNote"></p>
+          <input id="temporaryLinkUrl" type="url" readonly aria-label="Endereço do link temporário">
+          <div class="link-actions">
+            <button id="copyTemporaryLink" class="btn-small" type="button">Copiar de novo</button>
+            <a id="openTemporaryLink" class="btn-small" target="_blank" rel="noopener noreferrer">Abrir</a>
           </div>
         </div>
       </div>
-
-    </div>
+    </section>
 
     <!-- ── HISTÓRICO ────────────────────────────────────────────────── -->
-    <div class="history-column">
+    <aside class="history-column" id="historyPanel" aria-labelledby="historyTitle">
       <div class="history-header">
-        <h2>Histórico</h2>
+        <h2 id="historyTitle">Histórico</h2>
         <span class="history-status" id="syncStatus">
           <span class="sync-dot"></span>
-          <span id="syncText">Conectando...</span>
+          <span id="syncText">Conectando…</span>
         </span>
+        <button type="button" class="history-close" id="historyClose" aria-label="Fechar histórico">
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="history-search-wrap">
-        <input type="text" id="historySearch" class="history-search" placeholder="Buscar por nome ou contrato…">
+        <label for="historySearch" class="visually-hidden">Buscar no histórico</label>
+        <svg class="history-search-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="search" id="historySearch" class="history-search" placeholder="Buscar por nome ou contrato…" autocomplete="off">
+        <button type="button" id="historySearchClear" class="search-clear" aria-label="Limpar busca" hidden>
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
+      <p class="history-results" id="historyResults" aria-live="polite"></p>
       <div id="historyList" class="history-list">
-        <div id="historySkeleton" class="history-skeleton">
+        <div id="historySkeleton" class="history-skeleton" aria-hidden="true">
           <div class="skeleton-item"><div class="skeleton-line" style="width:70%"></div><div class="skeleton-line short" style="width:45%"></div></div>
           <div class="skeleton-item"><div class="skeleton-line" style="width:55%"></div><div class="skeleton-line short" style="width:40%"></div></div>
           <div class="skeleton-item"><div class="skeleton-line" style="width:65%"></div><div class="skeleton-line short" style="width:50%"></div></div>
         </div>
       </div>
-    </div>
-
+    </aside>
   </main>
 
-  <div id="toast" class="toast" aria-live="polite"></div>
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+
+  <!-- Navegação por abas no celular -->
+  <nav class="mobile-tabs" aria-label="Seções">
+    <button type="button" data-tab="form" class="is-active" aria-current="page">
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+      Rede
+    </button>
+    <button type="button" data-tab="preview">
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+      Prévia
+    </button>
+    <button type="button" data-tab="history">
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      Histórico
+    </button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toastText"></span>
+    <button type="button" id="toastAction" class="toast-action" hidden></button>
+    <button type="button" id="toastClose" class="toast-close" aria-label="Fechar aviso" hidden>
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+
+  <dialog id="confirmDialog" class="app-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <h3 id="confirmTitle"></h3>
+    <p id="confirmText"></p>
+    <div class="dialog-actions" id="confirmActions"></div>
+  </dialog>
+
+  <dialog id="zoomDialog" class="zoom-dialog" aria-label="Prévia ampliada">
+    <button type="button" class="zoom-close" id="zoomClose" aria-label="Fechar prévia ampliada">
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+    <canvas id="zoomCanvas"></canvas>
+  </dialog>
 
   <script src="lib/qrcode.min.js"></script>
   <script src="app.js"></script>

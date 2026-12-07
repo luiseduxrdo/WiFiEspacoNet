@@ -9,14 +9,21 @@ Gera os cartões no navegador e usa Neon/PostgreSQL para o histórico e os links
 
 - Suporte a **WPA/WPA2/WPA3 Personal**, **WEP**, **Aberta** e **WPA2-EAP (Enterprise)**
 - Toggle de **rede oculta**
-- **Preview em tempo real** (WYSIWYG)
-- Download de:
-  - `combo.png` — QR grande + card num único arquivo
-  - `card.png`  — somente o card impresso
-  - `qr.png`    — somente o QR code
-- **Imprimir** direto do navegador
-- Qualidade Normal (3×) ou Alta (4×) para exportação
+- **Prévia ao vivo**: atualiza enquanto você digita, com abas por rede e zoom
+- Até 4 redes por cadastro (principal + 3 adicionais) e bandas 2.4/5 GHz com nomes separados
+- **Salvar no histórico** sem duplicar: o formulário fica vinculado ao registro salvo
+  e as mudanças atualizam esse registro
+- **Imprimir** direto do navegador, **PDF**, **Imagem** e **Link** temporário
+- Downloads com o nome da rede:
+  - `WiFi-<ssid>.png`   — QR + card num único arquivo
+  - `Cartao-<ssid>.png` — somente o card
+  - `QR-<ssid>.png`     — somente o QR code
+  - `WiFi-<ssid>.pdf`   — folha A4 com as opções de impressão
+- Exportação sempre na qualidade máxima (4×)
+- Senhas no card em fonte que diferencia I, l, 1, O e 0 (JetBrains Mono, Google Fonts)
 - Links temporários para compartilhar a impressão, válidos por 6 horas
+- Layout em 3 colunas (≥ 1280 px), 2 colunas com histórico em gaveta (601–1279 px)
+  e abas no rodapé no celular (≤ 600 px)
 
 ---
 
@@ -27,11 +34,14 @@ Wi-Fi Generator/
 ├── index.html             ← página principal
 ├── style.css              ← estilos
 ├── app.js                 ← lógica da aplicação
+├── tutorial.js            ← tutorial "Como usar?" (5 passos)
+├── api/                   ← funções Vercel (histórico e links temporários)
 ├── assets/
 │   ├── logo_espaconet.png ← logo EspaçoNet
 │   └── wifi.png           ← ícone Wi-Fi do card
 ├── lib/
-│   └── qrcode.min.js      ← biblioteca QR (local, offline)
+│   ├── qrcode.min.js      ← biblioteca QR (local, offline)
+│   └── print-page.mjs     ← página de impressão
 └── README.md
 ```
 
@@ -78,11 +88,16 @@ A biblioteca está incluída em `lib/qrcode.min.js` — não requer internet ap�
 
 ## Links temporários de impressão
 
-Depois de gerar os cartões, clique em **Link Temporário**, ao lado de **Imprimir**.
+Com a prévia pronta, clique em **Link**, abaixo de **Imprimir**.
 O endereço é copiado automaticamente para a área de transferência. Se o navegador
-bloquear a cópia automática, use **Copiar link**. Use **Abrir impressão** para
+bloquear a cópia automática, use **Copiar de novo**. Use **Abrir** para
 conferir. O link preserva os cartões, o tamanho, a orientação e a quantidade de cópias selecionados.
-Quem receber o link pode abrir e imprimir sem baixar um arquivo.
+Se o formulário ou as opções de impressão mudarem depois, a página avisa que o link
+está desatualizado. Quem receber o link pode abrir e imprimir sem baixar um arquivo.
+
+Os cartões do link saem em 4×. Se o pacote passar do limite do servidor (3 MiB ou
+6000 px por lado), a página reduz a escala só para o link e avisa. Com 4 redes e
+bandas separadas, o pacote em 4× fica em cerca de 2,75 MiB.
 
 O banco guarda uma cópia dos cartões, que contém os dados Wi-Fi visíveis, e apenas
 o hash de um token aleatório de 256 bits. O endereço dá acesso aos cartões durante
