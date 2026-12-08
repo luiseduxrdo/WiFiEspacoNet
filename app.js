@@ -83,6 +83,7 @@ function loadImg(key, src) {
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let assetsReady = Promise.resolve();
+let assetsLoaded = false;
 
 function loadAssets() {
   const imagesReady = Promise.all([
@@ -99,7 +100,7 @@ function loadAssets() {
     document.fonts.addEventListener?.('loadingdone', () => schedulePreview(true));
   }
 
-  assetsReady = Promise.all([imagesReady, fontsReady]);
+  assetsReady = Promise.all([imagesReady, fontsReady]).then(() => { assetsLoaded = true; });
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -722,7 +723,18 @@ function showToast(message, { type = 'info', action = null, duration = 3500, per
 }
 
 /* ── Botão com estado de carregamento ──────────────────────────────────── */
-async function withButtonLoading(btn, label, asyncFn) {
+/**
+ * Espera a tela pintar. Uma aba em segundo plano não pinta (o navegador
+ * pausa requestAnimationFrame), então desiste depois de maxWait ms.
+ */
+function afterPaint(maxWait = 100) {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, maxWait);
+    requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+  });
+}
+
+async function withButtonLoading(btn, label, asyncFn, { waitForPaint = true } = {}) {
   const original = btn.innerHTML;
   const width = btn.offsetWidth;
   btn.disabled = true;
@@ -730,7 +742,7 @@ async function withButtonLoading(btn, label, asyncFn) {
   btn.style.minWidth = width ? `${width}px` : '';
   btn.innerHTML = `${ICONS.spinner} ${escapeHtml(label)}`;
   /* Deixa a interface atualizar antes do trabalho pesado */
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (waitForPaint) await afterPaint();
   try {
     return await asyncFn();
   } finally {
@@ -1735,6 +1747,37 @@ async function downloadImage(kind) {
   showToast(config.done, { type: 'success' });
 }
 
+/* Módulo da página de impressão: carregado na abertura do app, para que o
+   clique em Imprimir não espere a rede. */
+let printPageLoader = null;
+let renderPrintPage = null;
+
+function loadPrintPage() {
+  if (!printPageLoader) {
+    printPageLoader = import('/lib/print-page.mjs')
+      .then(module => (renderPrintPage = module.renderPrintPage))
+      .catch(error => { printPageLoader = null; throw error; });
+  }
+  return printPageLoader;
+}
+
+function writePrintWindow(win, html) {
+  if (win.closed) return;
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}
+
+function showPrintError(win) {
+  if (!win.closed) win.close();
+  showToast('Não foi possível preparar a impressão. Tente de novo.', { type: 'error' });
+}
+
+/*
+ * Ao abrir a nova aba, esta fica em segundo plano: o navegador pausa
+ * requestAnimationFrame e atrasa timers. Por isso nada aqui espera uma
+ * pintura da tela; com tudo carregado, a página sai no próprio clique.
+ */
 async function printCards() {
   if (!isOutputReady()) return;
   const win = window.open('', '_blank');
@@ -1742,19 +1785,25 @@ async function printCards() {
     showToast('O navegador bloqueou a nova aba. Permita pop-ups para imprimir.', { type: 'error', persistent: true });
     return;
   }
+
+  if (assetsLoaded && renderPrintPage) {
+    try {
+      writePrintWindow(win, renderPrintPage(getPrintPayload()));
+    } catch {
+      showPrintError(win);
+    }
+    return;
+  }
+
+  /* Primeiros segundos do app: imagens, fonte ou módulo ainda carregando. */
   win.document.write('<!DOCTYPE html><title>Preparando impressão…</title><p style="font-family:system-ui,sans-serif;padding:24px">Preparando impressão…</p>');
   try {
     await withButtonLoading($('printBtn'), 'Preparando…', async () => {
-      await assetsReady;
-      const { renderPrintPage } = await import('/lib/print-page.mjs');
-      const html = renderPrintPage(getPrintPayload());
-      win.document.open();
-      win.document.write(html);
-      win.document.close();
-    });
-  } catch (error) {
-    win.close();
-    showToast('Não foi possível preparar a impressão. Tente de novo.', { type: 'error' });
+      const [render] = await Promise.all([loadPrintPage(), assetsReady]);
+      writePrintWindow(win, render(getPrintPayload()));
+    }, { waitForPaint: false });
+  } catch {
+    showPrintError(win);
   }
 }
 
@@ -2589,6 +2638,7 @@ function init() {
   updatePreview();
 
   loadAssets();
+  loadPrintPage().catch(() => { /* tenta de novo no clique */ });
   startPolling();
 }
 
