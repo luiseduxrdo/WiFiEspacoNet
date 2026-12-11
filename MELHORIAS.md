@@ -146,11 +146,11 @@ como propostos; o item 15 foi ajustado (qualidade máxima sempre, sem seletor).
 1. Prévia ao vivo enquanto digita; o botão "Gerar" virou "Salvar no histórico".
 2. Salvar não duplica: o formulário fica vinculado ao registro; mudanças viram
    "Salvar alterações" (atualiza) e há "Salvar como nova". Antes de criar um registro
-   com o mesmo SSID e contrato, o sistema pergunta: Cancelar, Salvar outro ou Atualizar existente.
+   com o mesmo SSID, o sistema pergunta: Cancelar, Salvar outro ou Atualizar existente.
 3. Aviso de sucesso ao salvar; em caso de falha, aviso persistente com "Tentar de novo"
    e a mensagem do servidor (ou "sem conexão").
 18. Antes de "Abrir/Editar" substituir um formulário não salvo, confirma.
-19. Faixa fixa "Editando X · contrato Y" com "Sair sem salvar" (ou "Desfazer alterações").
+19. Faixa fixa "Editando X" com "Sair sem salvar" (ou "Desfazer alterações").
     O item vinculado fica marcado no histórico.
 20. Itens do histórico: clicar no nome abre na prévia; "Editar"; menu ⋯ com
     "Usar como base para nova rede" e "Excluir". Tempo relativo ("há 1 h").
@@ -161,7 +161,7 @@ como propostos; o item 15 foi ajustado (qualidade máxima sempre, sem seletor).
 ### Formulário
 4. Erros aparecem ao sair do campo e somem ao corrigir; ao salvar com erro, o foco vai
    ao primeiro campo inválido.
-5. Campos agrupados: Cliente → Rede principal → Roteador → Redes adicionais.
+5. Campos agrupados: Rede principal → Roteador → Redes adicionais.
 6. Bandas em controle segmentado: "Mesmo nome em 2.4 e 5 GHz" / "Nomes separados".
 7. Barra de ações fixa no rodapé do formulário.
 8. Enter salva.

@@ -56,7 +56,6 @@ const DEFAULT_STATE = Object.freeze({
   phase2:            '',
   anonymousIdentity: '',
   adminPassword:     '',
-  contract:          '',
   extraNetworks:     [],
 });
 
@@ -886,7 +885,6 @@ function buildSavePayload(s = state) {
     phase2:            isEnterprise ? s.phase2 : '',
     anonymousIdentity: isEnterprise ? s.anonymousIdentity : '',
     adminPassword:     s.adminPassword || null,
-    contract:          s.contract || null,
     extraNetworks:     isEnterprise ? [] : normalizeExtraNetworks(s.extraNetworks)
       .map(n => ({ ssid: n.ssid, password: isOpen ? '' : n.password })),
   };
@@ -959,7 +957,6 @@ function recordToState(record) {
     phase2:            record.phase2 || '',
     anonymousIdentity: record.anonymousIdentity || '',
     adminPassword:     record.adminPassword || '',
-    contract:          record.contract || '',
     extraNetworks:     normalizeExtraNetworks(record.extraNetworks),
   };
 }
@@ -967,7 +964,7 @@ function recordToState(record) {
 /* ══════════════════════════════════════════════════════════════════════════
    SINCRONIZAÇÃO ESTADO ⇄ FORMULÁRIO
    ══════════════════════════════════════════════════════════════════════════ */
-const TEXT_FIELDS = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'adminPassword', 'contract'];
+const TEXT_FIELDS = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword', 'phase2', 'anonymousIdentity', 'adminPassword'];
 const BASE_VALIDATED_FIELDS = ['ssid', 'ssid5g', 'password', 'identity', 'eapPassword'];
 
 function updateCounter(id) {
@@ -1124,7 +1121,7 @@ function updateSaveUi() {
     banner.hidden = false;
     banner.classList.remove('is-dirty');
     $('editBannerTitle').textContent = `Editando “${record.ssid}”`;
-    $('editBannerMeta').textContent = record.contract ? `· contrato ${record.contract}` : '· sem contrato';
+    $('editBannerMeta').textContent = '';
     $('exitEditBtn').textContent = 'Sair sem salvar';
   } else if (linked && dirty && record) {
     banner.hidden = false;
@@ -1431,9 +1428,8 @@ function normalizeKey(value) {
 
 function findDuplicate(payload) {
   const ssid = normalizeKey(payload.ssid);
-  const contract = normalizeKey(payload.contract);
   for (const record of records.values()) {
-    if (normalizeKey(record.ssid) === ssid && normalizeKey(record.contract) === contract) return record;
+    if (normalizeKey(record.ssid) === ssid) return record;
   }
   return null;
 }
@@ -1497,10 +1493,9 @@ async function save({ asNew = false, targetId, skipDuplicate = false } = {}) {
   if (!asNew && !id && !skipDuplicate) {
     const dup = findDuplicate(payload);
     if (dup) {
-      const contractText = dup.contract ? ` com o contrato ${dup.contract}` : ' sem contrato';
       const choice = await askChoice({
         title: 'Já existe essa rede no histórico',
-        text: `“${dup.ssid}”${contractText} foi salva ${relativeTime(dup.createdAt)}. Quer atualizar esse registro ou salvar outro?`,
+        text: `“${dup.ssid}” foi salva ${relativeTime(dup.createdAt)}. Quer atualizar esse registro ou salvar outro?`,
         actions: [
           { label: 'Cancelar', value: null },
           { label: 'Salvar outro', value: 'new' },
@@ -2023,7 +2018,7 @@ function refreshRelativeTimes() {
 
 function getHistorySearchText(record) {
   const extras = normalizeExtraNetworks(record.extraNetworks).map(n => n.ssid);
-  return [record.ssid, record.ssid5g, record.contract, ...extras].filter(Boolean).join(' ').toLowerCase();
+  return [record.ssid, record.ssid5g, ...extras].filter(Boolean).join(' ').toLowerCase();
 }
 
 function historyItemEl(id) {
@@ -2034,7 +2029,6 @@ function createHistoryItem(record) {
   const id = String(record.id);
   const count = 1 + normalizeExtraNetworks(record.extraNetworks).length;
   const metaParts = [];
-  if (record.contract) metaParts.push(`Contrato ${record.contract}`);
   metaParts.push(SECURITY_LABELS[record.security] || record.security);
   if (count > 1) metaParts.push(`${count} redes`);
   if (record.hidden) metaParts.push('Oculta');
@@ -2151,7 +2145,7 @@ function setHistoryPlaceholder(kind) {
   } else if (kind === 'search') {
     const q = $('historySearch').value.trim();
     box.innerHTML = `${ICONS.search}<p></p><button type="button" class="btn-small" id="historySearchReset">Limpar busca</button>`;
-    box.querySelector('p').textContent = `Nenhuma rede com “${q}” no nome ou contrato.`;
+    box.querySelector('p').textContent = `Nenhuma rede com “${q}” no nome da rede.`;
     box.querySelector('#historySearchReset').addEventListener('click', () => clearSearch());
   } else {
     box.innerHTML = `${ICONS.history}<p>Nenhuma rede salva ainda.</p><p class="history-empty-sub">As redes que você salvar aparecem aqui.</p>`;
